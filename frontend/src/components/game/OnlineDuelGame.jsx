@@ -586,7 +586,7 @@ export default function OnlineDuelGame({ config, onCoinsEarned }) {
         )}
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 flex-1">
-          <div className="glass-panel rounded-xl p-4 md:p-6 flex items-center justify-center relative overflow-hidden" style={{ borderColor: '#00FF9D66' }}>
+          <div className="glass-panel game-board-panel rounded-xl p-4 md:p-6 flex items-center justify-center relative overflow-hidden" style={{ borderColor: '#00FF9D38' }}>
             <div className="w-full" style={{ maxWidth: `min(100%, ${cols * 48}px)` }}>
               <div className="flex items-center justify-between gap-3 mb-3">
                 <div className="text-[10px] tracking-[0.25em] uppercase text-slate-400 font-display">
@@ -605,7 +605,7 @@ export default function OnlineDuelGame({ config, onCoinsEarned }) {
             </div>
           </div>
 
-          <div className="glass-panel rounded-xl p-4 md:p-6 flex items-center justify-center relative overflow-hidden" style={{ borderColor: '#FF2A6D66' }}>
+          <div className="glass-panel game-board-panel rounded-xl p-4 md:p-6 flex items-center justify-center relative overflow-hidden" style={{ borderColor: '#FF2A6D38' }}>
             <div className="w-full" style={{ maxWidth: `min(100%, ${cols * 48}px)` }}>
               <div className="flex items-center justify-between gap-3 mb-3">
                 <div className="text-[10px] tracking-[0.25em] uppercase text-slate-400 font-display">

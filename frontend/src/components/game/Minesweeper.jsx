@@ -305,7 +305,7 @@ export default function MinesweeperGame({ config, onCoinsEarned }) {
           <button className="neon-btn" onClick={retry}>{error.kind === 'action' && pendingAction.current?.action === 'flag' ? t('game.reset') : t('common.continue')}</button>
         </div>}
         {busy && status !== 'playing' && <div className="text-sm text-slate-400" role="status">{t('game.uploading')}</div>}
-        <div className={'glass-panel rounded-xl p-4 md:p-6 flex-1 flex items-center justify-center relative overflow-hidden ' + (shaking ? 'shake' : '')} style={{ borderColor: getAccent(cellTheme.accent) + '33' }}>
+        <div className={'glass-panel game-board-panel rounded-xl p-4 md:p-6 flex-1 flex items-center justify-center relative overflow-hidden ' + (shaking ? 'shake' : '')} style={{ borderColor: getAccent(cellTheme.accent) + '24' }}>
           <div className="w-full" style={{ maxWidth: 'min(100%, ' + cols * 48 + 'px)' }} data-testid="game-grid">
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(' + cols + ', minmax(0, 1fr))', gap: '3px' }}>
               {board.map((row, r) => row.map((cell, c) => <Cell key={r + '-' + c} cell={cell} r={r} c={c}

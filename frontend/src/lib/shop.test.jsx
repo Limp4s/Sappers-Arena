@@ -93,3 +93,24 @@ test('photosheet renders all current component artwork for browser smoke tests',
   const body=renderToStaticMarkup(<><h1>Cosmetic collection / 49 skins</h1><section className="sheet">{tiles}</section><h2>Gameplay stress board / 900 cells</h2><section className="test-board">{testBoard}</section><pre id="browser-result"/></>);
   fs.writeFileSync(process.env.SKIN_ART_SHEET, '<!doctype html><meta charset="utf-8"><style>'+css+'.sheet{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:10px;padding:12px} article{padding:8px;background:#18202a;border:1px solid #364555;border-radius:12px}.caption{font-size:11px;display:flex;justify-content:space-between;margin-top:8px;gap:4px}body{padding:12px;color:#eaf1fa}h1{font-size:22px}.test-board{display:grid;grid-template-columns:repeat(30,18px);gap:2px}.test-board .cell{width:18px;height:18px}</style>'+body+'<script>setTimeout(()=>{document.querySelector("#browser-result").textContent=JSON.stringify({previews:document.querySelectorAll(".skin-preview").length,tiles:document.querySelectorAll(".test-board .cell").length,animations:document.getAnimations().length,patterns:Array.from(document.querySelectorAll(".skin-tile-hidden")).filter(el=>getComputedStyle(el).backgroundImage!=="none").length,boardBackground:getComputedStyle(document.querySelector(".test-board .cell-hidden")).backgroundImage})},100)</script>');
 });
+
+
+test('mixed gameplay board states remain present in a browser contrast sample', () => {
+  const themes = ['cell_default', 'cell_retro', 'cell_ice_premium', 'cell_rainbow_premium'];
+  const boards = themes.map(id => <article key={id}><h2>{CELL_THEMES[id].name}</h2><section className="glass-panel game-board-panel test-board">
+    {Array.from({ length: 100 }, (_,i) => {
+      const col=i%10, row=Math.floor(i/10), revealed=col<4 || (row===6&&col===5);
+      const cell={revealed,mine:revealed&&col===3&&row===5,exploded:revealed&&row===5&&col===3,flagged:!revealed&&(i%7===0),adjacent:revealed?(row+col)%9:0};
+      return <Cell key={i} r={row} c={col} cell={cell} cellTheme={CELL_THEMES[id]} mineSkin="mine_default" flagSkin="flag_default" flagColor="#FFD700"/>;
+    })}</section></article>);
+  const body=renderToStaticMarkup(<section className="comparison">{boards}</section>);
+  expect((body.match(/class="cell /g)||[]).length).toBe(400);
+  expect(body).toContain('cell-hidden');
+  expect(body).toContain('cell-revealed');
+  expect(body).toContain('cell-flag');
+  expect(body).toContain('cell-mine-hit');
+  if (process.env.SKIN_BOARD_SHEET) {
+    const fs=require('fs');
+    fs.writeFileSync(process.env.SKIN_BOARD_SHEET, body);
+  }
+});
