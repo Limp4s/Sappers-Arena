@@ -2,6 +2,7 @@ import React from 'react';
 import { KeyRound, Package, Volume2, LogOut } from 'lucide-react';
 import { getSfxVolume, setSfxVolume, sfx } from '../../lib/sounds';
 import EmailSettings from './EmailSettings';
+import { LiveEffectsPreference } from '../ui/LiveEffects';
 import { LANGUAGES, setLang, t, useLang } from '../../lib/i18n';
 
 export default function SettingsSection({ 
@@ -60,6 +61,8 @@ export default function SettingsSection({
           data-testid="sfx-volume-slider"
         />
       </div>
+
+      <LiveEffectsPreference />
 
       <EmailSettings key={player?.nick || ''} player={player} />
 

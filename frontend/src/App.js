@@ -6,7 +6,7 @@ import { HashRouter, Routes, Route } from "react-router-dom";
 import { WifiOff } from 'lucide-react';
 import TabsNav from "./components/layout/TabsNav";
 import CampaignView from "./components/views/CampaignView";
-import BattlesView from './components/views/BattlesView';
+import BattlesView, { MatchmakingTray } from './components/views/BattlesView';
 import CustomView from './components/views/CustomView';
 import ShopView from './components/views/ShopView';
 import LeaderboardView from './components/views/LeaderboardView';
@@ -15,10 +15,12 @@ import AdminDashboard from './components/views/AdminDashboard';
 const MinesweeperGame = lazy(() => import('./components/game/Minesweeper'));
 const OnlineDuelGame = lazy(() => import('./components/game/OnlineDuelGame'));
 import AchievementBanner from './components/ui/AchievementBanner';
+import LiveEffects from './components/ui/LiveEffects';
 import AuthGate from './components/auth/NicknameGate';
-import { getStoredNickname, isAuthed, fetchMe, getPlayerId, setPlayerId, isOfflineMode, authHeaders, clearSession } from "./lib/player";
+import { getStoredNickname, isAuthed, fetchMe, getPlayerId, setPlayerId, isOfflineMode, authHeaders, clearSession, getToken, isPasswordChangePending } from "./lib/player";
 import { t, useLang } from './lib/i18n';
 import { LEVELS } from './lib/levels';
+import { useMatchmaking } from './lib/matchmaking';
 import { readOnboarding, storeOnboarding, accountKey } from './lib/onboarding';
 
 const DEFAULT_RENDER_BACKEND = 'https://Sappers-Arena-backend.onrender.com';
@@ -110,9 +112,12 @@ function Home() {
   const refreshPlayer = useCallback(async () => {
     if (!account || !isAuthed()) return;
     const id = ++refreshId.current;
+    const token = getToken();
     try {
       const data = await fetchMe();
-      if (id !== refreshId.current || accountKey(getStoredNickname()) !== account || accountKey(data?.nickname) !== account) return;
+      if (id !== refreshId.current || getToken() !== token || accountKey(getStoredNickname()) !== account || accountKey(data?.nickname) !== account) return;
+      const earned = Array.isArray(data?.new_unlocked) ? data.new_unlocked.filter(id => typeof id === 'string' && id) : [];
+      if (earned.length) setNewUnlocked(previous => [...new Set([...previous, ...earned])]);
       if (data.player_num != null) {
         try { setPlayerId(data.nickname, data.player_num); } catch {}
       }
@@ -129,7 +134,7 @@ function Home() {
         axios.post(`${API}/players/onboarding-done`, null, { headers: authHeaders() }).catch(() => {});
       }
     } catch (error) {
-      if (id === refreshId.current && accountKey(getStoredNickname()) === account
+      if (id === refreshId.current && getToken() === token && !isPasswordChangePending(token, getStoredNickname()) && accountKey(getStoredNickname()) === account
           && [401, 403].includes(error?.response?.status)) {
         clearSession();
         setPlayer(null);
@@ -140,6 +145,7 @@ function Home() {
   useEffect(() => {
     launchedRef.current = null;
     setGameConfig(null);
+    setNewUnlocked([]);
     if (account && readOnboarding(account)) setOnboarding({ account, done: true });
     else if (account && isOfflineMode()) setOnboarding({ account, done: false });
     else setOnboarding(null);
@@ -151,7 +157,7 @@ function Home() {
     const onUnlocked = (e) => {
       const ids = Array.isArray(e?.detail) ? e.detail.map(String).filter(Boolean) : [];
       if (!ids.length) return;
-      setNewUnlocked(ids);
+      setNewUnlocked(previous => [...new Set([...previous, ...ids])]);
     };
     try { window.addEventListener('mg:new_unlocked', onUnlocked); } catch {}
     return () => { try { window.removeEventListener('mg:new_unlocked', onUnlocked); } catch {} };
@@ -166,7 +172,16 @@ function Home() {
     }));
   }, []);
 
+  const startBattle = useCallback((cfg) => setGameConfig(cfg), []);
+  const matchmaking = useMatchmaking({
+    playerName:player?.nick,
+    enabled:termsAccepted && !!player && !isOfflineMode(),
+    onMatch:startBattle,
+  });
+  const { blockOtherGame } = matchmaking;
+
   const startCampaignLevel = useCallback((level) => {
+    if (blockOtherGame()) return;
     setGameConfig({
       rows: level.rows, cols: level.cols, mines: level.mines,
       lives: level.lives, mode: 'campaign', difficulty: 'campaign',
@@ -174,10 +189,11 @@ function Home() {
       infiniteLives,
       tutorial: Number(level.id) === 1 && !readOnboarding(account) && !(onboarding?.account === account && onboarding.done),
     });
-  }, [infiniteLives, account, onboarding]);
+  }, [infiniteLives, account, onboarding, blockOtherGame]);
 
-  const startCustomGame = useCallback((cfg) => setGameConfig(cfg), []);
-  const startBattle = useCallback((cfg) => setGameConfig(cfg), []);
+  const startCustomGame = useCallback((cfg) => {
+    if (!blockOtherGame()) setGameConfig(cfg);
+  }, [blockOtherGame]);
 
   const exitGame = useCallback(() => {
     setGameConfig(null);
@@ -231,23 +247,26 @@ function Home() {
 
   if (!player) return <AuthGate onReady={(p) => setPlayer({ ...p, coins: 0, owned_items: [], rating: 1000 })} />;
 
+  // Keep the effect receiver mounted while switching menus and game screens.
+  const withEffects = content => <><LiveEffects key="live-effects" player={player} />{content}</>;
+
   if (gameConfig) {
     const isOnline = !!gameConfig?.lobbyCode && (String(gameConfig?.mode || '').startsWith('battle_') || String(gameConfig?.mode || '').startsWith('lobby'));
     if (isOnline) {
-      return (
+      return withEffects(
         <Suspense fallback={<div className="flex items-center justify-center min-h-screen text-white">Loading...</div>}>
           <OnlineDuelGame config={{ ...gameConfig, player, onExit: exitGame }} onCoinsEarned={refreshPlayer} />
         </Suspense>
       );
     }
-    return (
+    return withEffects(
       <Suspense fallback={<div className="flex items-center justify-center min-h-screen text-white">Loading...</div>}>
         <MinesweeperGame config={{ ...gameConfig, player, onExit: exitGame, onTutorialDone: finishOnboarding }} onCoinsEarned={refreshPlayer} />
       </Suspense>
     );
   }
 
-  return (
+  return withEffects(
     <div className="min-h-screen w-full" style={{ minHeight: '100dvh' }}>
       <AchievementBanner
         items={newUnlocked}
@@ -267,19 +286,22 @@ function Home() {
         <CampaignView onStartLevel={startCampaignLevel} isAdmin={player.isAdmin}
           infiniteLives={infiniteLives} onToggleInfiniteLives={() => setInfiniteLives((v) => !v)} />
       )}
-      {tab === 'battles' && <BattlesView onStartBattle={startBattle} player={player} />}
+      {tab === 'battles' && <BattlesView matchmaking={matchmaking} player={player} />}
       {tab === 'custom' && (
         <CustomView
           onStartCustom={startCustomGame}
           onStartCustomWithLobby={startCustomGame}
+          matchmakingActive={!!matchmaking.view}
+          onMatchmakingBlocked={blockOtherGame}
           player={player}
         />
       )}
       {tab === 'shop' && <ShopView player={player} onPlayerUpdate={handlePlayerUpdate} />}
       {tab === 'leaderboard' && <LeaderboardView />}
-      {tab === 'profile' && <ProfileView player={player} onPlayerUpdate={handlePlayerUpdate} onLogout={handleLogout} />}
+      {tab === 'profile' && <ProfileView player={player} onPlayerUpdate={handlePlayerUpdate} onLogout={handleLogout} onBeforeLogout={() => matchmaking.cancel({leave:true})} />}
       {tab === 'admin' && player.isAdmin && <AdminDashboard />}
       </main>
+      {tab !== 'battles' && (matchmaking.view || matchmaking.error) && <MatchmakingTray matchmaking={matchmaking} playerName={player?.nick} onOpenBattles={() => setTab('battles')} />}
     </div>
   );
 }

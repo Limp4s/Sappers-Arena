@@ -15,7 +15,7 @@ from slowapi.errors import RateLimitExceeded
 
 from backend.core import runtime
 from backend.routes import (
-    system, games, accounts, social, progression, scores, admin, multiplayer,
+    system, games, accounts, social, progression, scores, admin, multiplayer, effects,
 )
 
 
@@ -42,7 +42,7 @@ def create_app() -> FastAPI:
             response.headers["X-Content-Type-Options"] = "nosniff"
             response.headers["Referrer-Policy"] = "no-referrer"
         return response
-    for module in (system, games, accounts, social, progression, scores, admin, multiplayer):
+    for module in (system, games, accounts, social, progression, scores, admin, multiplayer, effects):
         app.include_router(module.router, prefix="/api")
 
     app.add_event_handler("startup", runtime._ensure_indexes)

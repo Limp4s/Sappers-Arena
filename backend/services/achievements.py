@@ -7,6 +7,8 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional, Any
 
 from .catalogs import ACHIEVEMENTS, SHOP_CATALOG
+from .secret_achievements import SECRET_IDS, revealed_details
+from backend.core.auth import utc_datetime
 
 # Shared definitions prevent a visible achievement from becoming impossible.
 # Values are (metric, threshold), with one-off feats represented by a persisted bit.
@@ -21,6 +23,7 @@ THRESHOLDS = {
     "ranked_10": ("ranked_played", 10),
     "campaign_1": ("campaign_levels_completed", 1),
     "campaign_10": ("campaign_levels_completed", 10),
+    "campaign_50": ("campaign_levels_completed", 50),
     "campaign_half": ("campaign_levels_completed", 100),
     "campaign_complete": ("campaign_levels_completed", 200),
     **{f"rating_{n}": ("rating", n) for n in (600, 1000, 5000, 10000, 15000)},
@@ -28,13 +31,14 @@ THRESHOLDS = {
     "coins_balance_10000": ("coins", 10000),
     "daily_claim_1": ("daily_claims", 1),
     "daily_streak_5": ("daily_claim_streak", 5),
+    "skin_quartet": ("skin_categories", 4),
 }
 
 COLLECTIONS = {
     "collect_mines_all": "mine", "collect_cells_all": "cell", "collect_fx_all": "explosion",
     "collect_flags_all": "flag", "collect_shop_all": None,
 }
-FEATS = {"flawless_win", "no_flags_win", "hard_lesson", "precise_all_mines", "comeback_1hp",
+FEATS = {"big_board_clear", "precise_25", "flawless_win", "no_flags_win", "hard_lesson", "precise_all_mines", "comeback_1hp",
          *[f"speed_win_{n}" for n in (60, 30, 20, 10)]}
 
 # Existing saved stats are migrated by filling only missing keys.
@@ -82,12 +86,19 @@ def achievement_defs():
             for d in ACHIEVEMENTS]
 
 
+SHOP_CATEGORIES = ("mine", "cell", "explosion", "flag")
+
+def skin_category_counts(owned):
+    return {category: len(owned & collection_ids(category)) for category in SHOP_CATEGORIES}
+
+
 def metrics(player, coins_balance_after=None):
     _, stats = _ach_get(player)
     return {**stats,
             "rating": _as_int(player.get("rating"), 500),
             "coins": _as_int(player.get("coins") if coins_balance_after is None else coins_balance_after),
-            "campaign_levels_completed": len(completed_levels(player))}
+            "campaign_levels_completed": len(completed_levels(player)),
+            "skin_categories": sum(count > 0 for count in skin_category_counts(set(player.get("owned_items") or [])).values())}
 
 
 def progress_for(player: dict):
@@ -97,6 +108,8 @@ def progress_for(player: dict):
     result = {}
     for d in achievement_defs():
         aid, target = d["id"], d["target"]
+        if aid in SECRET_IDS:
+            continue  # locked secret progress is never transmitted
         if aid in THRESHOLDS:
             current = _as_int(values.get(THRESHOLDS[aid][0]))
         elif aid in COLLECTIONS:
@@ -111,7 +124,7 @@ def progress_for(player: dict):
 # private coin totals, or daily-quest progress of another account.
 PUBLIC_PROGRESS_METRICS = {
     "games_played", "games_won", "win_streak", "flags_total", "duels_played",
-    "duels_won", "duel_streak", "ranked_played", "campaign_levels_completed", "rating",
+    "duels_won", "duel_streak", "ranked_played", "campaign_levels_completed", "rating", "skin_categories",
 }
 
 
@@ -124,12 +137,16 @@ def public_state(player, nick=None, *, include_private_progress=False):
         progress = {aid: value for aid, value in progress.items()
                     if aid in known or aid in COLLECTIONS or aid in FEATS
                     or THRESHOLDS.get(aid, (None,))[0] in PUBLIC_PROGRESS_METRICS}
-    return {"nickname": player.get("nickname") or nick, "unlocked": known,
-            "unlocked_count": len(known), "progress": progress}
+    result = {"nickname": player.get("nickname") or nick, "unlocked": known,
+              "unlocked_count": len(known), "progress": progress}
+    if include_private_progress:
+        result["revealed"] = revealed_details(known)
+    return result
 
 
 def _ach_should_unlock(player_after: dict, payload: Optional[Any] = None,
-                       coins_balance_after: Optional[int] = None, *, evidence: Optional[dict] = None) -> list[str]:
+                       coins_balance_after: Optional[int] = None, *, evidence: Optional[dict] = None,
+                       visit_at: Optional[datetime] = None) -> list[str]:
     unlocked, _ = _ach_get(player_after)
     values = metrics(player_after, coins_balance_after)
     earned = {aid for aid, (metric, target) in THRESHOLDS.items() if _as_int(values.get(metric)) >= target}
@@ -138,6 +155,27 @@ def _ach_should_unlock(player_after: dict, payload: Optional[Any] = None,
         required = collection_ids(cat)
         if required and required.issubset(owned):
             earned.add(aid)
+    if all(count >= 2 for count in skin_category_counts(owned).values()):
+        earned.add("secret_10")
+
+    # A visit is supplied by the authenticated server endpoint, never a request
+    # value or client clock. Calendar checks do not run during public profile reads.
+    visit = utc_datetime(visit_at)
+    if visit:
+        month_day = (visit.month, visit.day)
+        if month_day == (1, 1):
+            earned.add("secret_01")
+        if month_day == (10, 31):
+            earned.add("secret_02")
+        if month_day == (2, 29):
+            earned.add("secret_03")
+        if visit.weekday() == 4 and visit.day == 13:
+            earned.add("secret_04")
+        if visit.hour < 4:
+            earned.add("secret_05")
+        created = utc_datetime(player_after.get("created_at"))
+        if created and visit.year > created.year and month_day == (created.month, created.day):
+            earned.add("secret_06")
     # A duel forfeit/timeout may count as a duel victory, but it does not
     # prove that the player cleared the board, had a clean solve, or marked all mines.
     ev = evidence or {}
@@ -154,7 +192,23 @@ def _ach_should_unlock(player_after: dict, payload: Optional[Any] = None,
             if payload.mode == "campaign" and _as_int(payload.level_id) >= 150:
                 earned.add("hard_lesson")
         total_mines = _as_int(ev.get("mine_count"))
-        if total_mines > 0 and _as_int(ev.get("correct_flags")) == total_mines and _as_int(payload.flags) == total_mines:
+        correct_flags = _as_int(ev.get("correct_flags"))
+        flag_count = _as_int(payload.flags)
+        rows = _as_int(getattr(payload, "rows", None))
+        cols = _as_int(getattr(payload, "cols", None))
+        if total_mines >= 80 and rows * cols >= 400:
+            earned.add("big_board_clear")
+        if correct_flags >= 25 and correct_flags == flag_count:
+            earned.add("precise_25")
+        if correct_flags == flag_count == 7:
+            earned.add("secret_07")
+        if lives == 1 and total_mines >= 30:
+            earned.add("secret_08")
+        if (getattr(payload, "mode", "") in ("battle_simple", "battle_ranked", "lobby", "lobby_friend")
+                and lives_total > 0 and lives == lives_total
+                and "flags_placed" in ev and _as_int(ev["flags_placed"]) == 0):
+            earned.add("secret_09")
+        if total_mines > 0 and correct_flags == total_mines and flag_count == total_mines:
             earned.add("precise_all_mines")
     return [d["id"] for d in ACHIEVEMENTS if d["id"] in earned and not unlocked.get(d["id"])]
 
@@ -196,13 +250,13 @@ def unlock_fields(ids, timestamp=None):
     return {f"achievements_unlocked.{aid}": ts for aid in ids}
 
 
-async def recheck_and_persist(db, get_player, nick):
+async def recheck_and_persist(db, get_player, nick, *, visit_at=None):
     """Persist only real newly earned unlocks, never overwrite a first timestamp."""
     for _ in range(8):
         player = await get_player(nick)
         if not player:
             return []
-        new = _ach_should_unlock(player)
+        new = _ach_should_unlock(player, visit_at=visit_at)
         if not new:
             return []
         query = {"nickname_lower": player["nickname_lower"],

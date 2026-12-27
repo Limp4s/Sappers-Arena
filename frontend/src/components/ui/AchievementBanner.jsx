@@ -76,6 +76,7 @@ export default function AchievementBanner({ items, onDone, textForId }) {
 
   if (!current) return null;
   const label = id => {
+    if (/^secret_\d{2}$/.test(id)) return t('achievements.secretTitle') || 'Secret achievement';
     try { return textForId?.(id) || t('achievements.items.' + id + '.title') || id.toUpperCase(); }
     catch { return id.toUpperCase(); }
   };

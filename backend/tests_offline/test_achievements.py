@@ -21,7 +21,7 @@ def result(**updates):
 
 def test_every_achievement_def_has_a_rule():
     ids = {x["id"] for x in ACHIEVEMENTS}
-    assert ids == set(a.THRESHOLDS) | set(a.COLLECTIONS) | a.FEATS
+    assert ids == set(a.THRESHOLDS) | set(a.COLLECTIONS) | a.FEATS | set(a.SECRET_IDS)
     assert len(ACHIEVEMENTS) == len(ids)
     assert a.achievement_defs()[0]["target"] == 1
     assert "precise_all_mines" in ids and "comeback_1hp" in ids

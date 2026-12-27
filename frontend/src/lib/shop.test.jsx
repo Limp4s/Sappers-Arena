@@ -81,12 +81,12 @@ test('new gameplay cosmetics do not reveal hidden mine presence and match previe
   expect(safe).toBe(mine);
   expect(safe).toContain(getTileStyle(theme)['--skin-surface']);
   expect(renderToStaticMarkup(<Cell {...props} cell={{revealed:true,mine:true}}/>)).toContain('fill="#841cd1"');
-  expect(renderToStaticMarkup(<Cell {...props} cell={{revealed:false,flagged:true}}/>)).toContain('fill="#a7eaff"');
+  expect(renderToStaticMarkup(<Cell {...props} cell={{revealed:false,flagged:true}}/>)).toContain('fill="' + FLAG_SKINS.flag_ice.color + '"');
 });
 test('photosheet renders all current component artwork for browser smoke tests', () => {
   if(!process.env.SKIN_ART_SHEET) return;
   const fs=require('fs');
-  const css = fs.readFileSync('src/index.css','utf8').replace(/@import url\([^;]+;/g,'').replace(/@tailwind [^;]+;/g,'');
+  const css = fs.readFileSync('src/index.css','utf8').replace(/@import\s+url\([^)]*\)\s*;/g,'').replace(/@tailwind [^;]+;/g,'');
   const catalog={...MINE_ICONS,...CELL_THEMES,...FX_EFFECTS,...FLAG_SKINS};
   const tiles=Object.entries(catalog).map(([id,def])=><article key={id}><SkinPreview id={id}/><div className="caption">{def.name}<RarityBadge id={id}/></div></article>);
   const testBoard=Array.from({length:900},(_,i)=><Cell key={i} r={Math.floor(i/30)} c={i%30} cell={{revealed:false,mine:i%7===0,flagged:i%13===0}} cellTheme={CELL_THEMES.cell_rainbow_premium} flagSkin="flag_rainbow" flagColor="rainbow"/>);
@@ -101,7 +101,7 @@ test('mixed gameplay board states remain present in a browser contrast sample', 
     {Array.from({ length: 100 }, (_,i) => {
       const col=i%10, row=Math.floor(i/10), revealed=col<4 || (row===6&&col===5);
       const cell={revealed,mine:revealed&&col===3&&row===5,exploded:revealed&&row===5&&col===3,flagged:!revealed&&(i%7===0),adjacent:revealed?(row+col)%9:0};
-      return <Cell key={i} r={row} c={col} cell={cell} cellTheme={CELL_THEMES[id]} mineSkin="mine_default" flagSkin="flag_default" flagColor="#FFD700"/>;
+      return <Cell key={i} r={row} c={col} cell={cell} cellTheme={CELL_THEMES[id]} mineSkin="mine_default" flagSkin="flag_default" flagColor={FLAG_SKINS.flag_default.color}/>;
     })}</section></article>);
   const body=renderToStaticMarkup(<section className="comparison">{boards}</section>);
   expect((body.match(/class="cell /g)||[]).length).toBe(400);
@@ -112,5 +112,28 @@ test('mixed gameplay board states remain present in a browser contrast sample', 
   if (process.env.SKIN_BOARD_SHEET) {
     const fs=require('fs');
     fs.writeFileSync(process.env.SKIN_BOARD_SHEET, body);
+  }
+});
+
+
+test('only basic and rare blasts use compact quiet geometry', () => {
+  for (const [id, effect] of Object.entries(FX_EFFECTS)) {
+    const html = renderToStaticMarkup(<ExplosionFlash effect={effect} point={{x:0,y:0,id:1}}/>);
+    const tier=getRarity(id);
+    const quiet=['basic','rare'].includes(tier);
+    expect(html).toContain('explosion-flash-'+tier);
+    expect(html.includes('data-effect-tier=')).toBe(quiet);
+    if(quiet)expect((html.match(/<(circle|path)\b/g)||[]).length).toBeLessThanOrEqual(4);
+  }
+});
+test('muted lower-tier board accents and flag art remain distinguishable', () => {
+  for(const [id,theme] of Object.entries(CELL_THEMES)){
+    const style=getTileStyle(theme);
+    if(['basic','rare'].includes(getRarity(id)))expect(style['--skin-accent']).not.toBe(getAccent(theme.accent));
+    else expect(style['--skin-accent']).toBe(getAccent(theme.accent));
+  }
+  for(const [id,flag] of Object.entries(FLAG_SKINS)){
+    if(!['basic','rare'].includes(getRarity(id)))continue;
+    expect(renderToStaticMarkup(<SkinFlag id={id}/>)).toContain('fill="'+flag.color+'"');
   }
 });

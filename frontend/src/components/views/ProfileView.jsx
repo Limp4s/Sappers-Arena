@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import axios from 'axios';
-import { User, LogOut, KeyRound, Trophy, Crown, Check, AlertCircle, Award, Eye, EyeOff } from 'lucide-react';
-import { logout, changePassword, validatePassword, getPlayerId, getToken, isOwnerNick } from '../../lib/player';
+import { User, Trophy, Crown, Award } from 'lucide-react';
+import { logout, getPlayerId, isOwnerNick } from '../../lib/player';
 import InventoryModal from '../modals/InventoryModal';
+import ChangePasswordModal from '../modals/ChangePasswordModal';
 import PlayerProfileModal from '../modals/PlayerProfileModal';
 import AchievementsModal from '../modals/AchievementsModal';
 import AchievementBanner from '../ui/AchievementBanner';
@@ -14,7 +15,7 @@ import SettingsSection from '../profile/SettingsSection';
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || 'https://Sappers-Arena-backend.onrender.com';
 const API = `${BACKEND_URL}/api`;
 
-export default function ProfileView({ player, onPlayerUpdate, onLogout }) {
+export default function ProfileView({ player, onPlayerUpdate, onLogout, onBeforeLogout }) {
   const [stats, setStats] = useState(null);
   const [showInventory, setShowInventory] = useState(false);
   const [showChangePw, setShowChangePw] = useState(false);
@@ -48,6 +49,7 @@ export default function ProfileView({ player, onPlayerUpdate, onLogout }) {
   }, [player?.nick, player?.player_num]);
 
   const handleLogout = async () => {
+    try { await onBeforeLogout?.(); } catch {}
     try { await logout(); } catch {}
     onLogout?.();
   };
@@ -173,7 +175,7 @@ export default function ProfileView({ player, onPlayerUpdate, onLogout }) {
         </div>
 
       {showInventory && <InventoryModal player={player} onClose={() => setShowInventory(false)} />}
-      {showChangePw && <ChangePasswordModal onClose={() => setShowChangePw(false)} />}
+      {showChangePw && <ChangePasswordModal player={player} onClose={() => setShowChangePw(false)} />}
       {(viewNick || viewNum != null) && (
         <PlayerProfileModal
           nickname={viewNick}
@@ -191,115 +193,6 @@ function Stat({ label, value, color }) {
     <div className="glass-panel-light rounded-lg p-3">
       <div className="text-[9px] tracking-[0.25em] uppercase text-slate-400 font-display">{label}</div>
       <div className={`font-mono font-bold text-xl ${c} mt-0.5`}>{value}</div>
-    </div>
-  );
-}
-
-function ChangePasswordModal({ onClose }) {
-  const [oldPw, setOldPw] = useState('');
-  const [newPw, setNewPw] = useState('');
-  const [repeatPw, setRepeatPw] = useState('');
-  const [submitting, setSubmitting] = useState(false);
-  const [msg, setMsg] = useState(null);
-  const [showOldPw, setShowOldPw] = useState(false);
-  const [showNewPw, setShowNewPw] = useState(false);
-  const [showRepeatPw, setShowRepeatPw] = useState(false);
-
-  const err = validatePassword(newPw) || (newPw !== repeatPw ? t('profile.passwordsDoNotMatch') : null);
-
-  const submit = async (e) => {
-    e.preventDefault();
-    if (err || !oldPw) return;
-    setSubmitting(true); setMsg(null);
-    try {
-      await changePassword(oldPw, newPw);
-      setMsg({ ok: true, text: t('profile.passwordUpdated') });
-      setTimeout(() => onClose(), 1200);
-    } catch (e2) {
-      setMsg({ ok: false, text: e2?.response?.data?.detail || t('profile.failed') });
-    } finally { setSubmitting(false); }
-  };
-
-  return (
-    <div className="modal-backdrop" data-testid="change-password-modal">
-      <div className="glass-panel slide-up rounded-2xl p-7 max-w-md w-[92%]">
-        <h3 className="font-display text-xl font-black neon-cyan mb-4 flex items-center gap-2">
-          <KeyRound size={18} /> {t('profile.changePassword')}
-        </h3>
-        <form onSubmit={submit} className="space-y-3">
-          <div>
-            <label className="text-[10px] tracking-[0.3em] uppercase text-slate-400 font-display block mb-1.5">{t('profile.oldPassword')}</label>
-            <div className="relative">
-              <input 
-                type={showOldPw ? "text" : "password"} 
-                value={oldPw} 
-                onChange={(e) => setOldPw(e.target.value)} 
-                className="neon-input pr-10" 
-                maxLength={100} 
-                autoFocus 
-                data-testid="old-password-input" 
-              />
-              <button 
-                type="button" 
-                onClick={() => setShowOldPw(!showOldPw)}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200"
-              >
-                {showOldPw ? <EyeOff size={16} /> : <Eye size={16} />}
-              </button>
-            </div>
-          </div>
-          <div>
-            <label className="text-[10px] tracking-[0.3em] uppercase text-slate-400 font-display block mb-1.5">{t('profile.newPassword')}</label>
-            <div className="relative">
-              <input 
-                type={showNewPw ? "text" : "password"} 
-                value={newPw} 
-                onChange={(e) => setNewPw(e.target.value)} 
-                className="neon-input pr-10" 
-                maxLength={100} 
-                data-testid="new-password-input" 
-              />
-              <button 
-                type="button" 
-                onClick={() => setShowNewPw(!showNewPw)}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200"
-              >
-                {showNewPw ? <EyeOff size={16} /> : <Eye size={16} />}
-              </button>
-            </div>
-          </div>
-          <div>
-            <label className="text-[10px] tracking-[0.3em] uppercase text-slate-400 font-display block mb-1.5">{t('profile.repeatNewPassword')}</label>
-            <div className="relative">
-              <input 
-                type={showRepeatPw ? "text" : "password"} 
-                value={repeatPw} 
-                onChange={(e) => setRepeatPw(e.target.value)} 
-                className="neon-input pr-10" 
-                maxLength={100} 
-                data-testid="repeat-password-input" 
-              />
-              <button 
-                type="button" 
-                onClick={() => setShowRepeatPw(!showRepeatPw)}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200"
-              >
-                {showRepeatPw ? <EyeOff size={16} /> : <Eye size={16} />}
-              </button>
-            </div>
-          </div>
-          <div className="min-h-[20px] text-[11px] font-mono">
-            {newPw && err && <div className="neon-coral flex items-center gap-1.5"><AlertCircle size={11} />{err}</div>}
-            {msg && <div className={`flex items-center gap-1.5 ${msg.ok ? 'neon-lime' : 'neon-coral'}`} data-testid="change-password-msg">{msg.ok ? <Check size={11} /> : <AlertCircle size={11} />}{msg.text}</div>}
-          </div>
-          <div className="flex gap-2">
-            <button type="submit" disabled={!!err || !oldPw || submitting} className="neon-btn flex-1" data-testid="change-password-submit">
-              {submitting ? t('profile.updating') : t('profile.update')}
-            </button>
-            <button type="button" onClick={onClose} className="neon-btn neon-btn-coral" data-testid="change-password-cancel">{t('common.cancel')}</button>
-          </div>
-        </form>
-      </div>
     </div>
   );
 }

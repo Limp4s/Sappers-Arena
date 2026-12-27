@@ -79,7 +79,7 @@ def _code_digest(config, challenge_id, purpose, code):
 async def send_code(config, recipient, code, purpose):
     """Call only the official HTTPS transactional API. Never log response body or secrets."""
     title = {"register": "Confirm your registration", "bind": "Confirm your email",
-             "reset": "Reset your password"}[purpose]
+             "reset": "Reset your password", "change_password": "Confirm your password change"}[purpose]
     body = (f"Sappers Arena: {title}. " + "\n\n" +
             f"Your confirmation code: {code}" + "\n\n" +
             "The code expires in 10 minutes. Do not share it. "

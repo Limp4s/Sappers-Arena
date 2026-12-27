@@ -453,21 +453,25 @@ body::after {
     height: 98px;
     overflow: hidden;
     border-radius: 8px;
-    background: radial-gradient(ellipse at center,#252d3b 0%,#111722 66%);
+    background: linear-gradient(145deg,#1b242e,#141a23);
 }
-.skin-preview-rare { background: radial-gradient(ellipse at center,#255046 0%,#122923 68%,#131c24); }
+.skin-preview-rare { background: linear-gradient(145deg,#22352f,#182622); }
 .skin-preview-legendary { background: radial-gradient(ellipse at center,#503557 0%,#281c38 68%,#151920); }
 .skin-preview-mythic { background: radial-gradient(ellipse at center,#775138 0%,#35273b 58%,#171923); }
 .skin-preview-grid { display:grid; grid-template-columns: repeat(3, 21px); gap:3px; }
 .skin-preview-cell { width:21px;height:21px;display:grid;place-items:center;font:700 12px 'JetBrains Mono',monospace; }
 .skin-preview .skin-icon { width:54px;height:54px; }
+.skin-preview-basic .skin-icon, .skin-preview-rare .skin-icon { width:44px;height:44px; }
 .skin-effect-art { width:78px;height:78px;display:block; }
 .explosion-flash { display:grid;place-items:center;background:radial-gradient(ellipse at center,#ffffff38,transparent 58%); }
 .explosion-flash::before { content:""; position:absolute; inset:12%; border-radius:50%; background:var(--fx-background, transparent); opacity:.13; pointer-events:none; }
 .explosion-flash .skin-effect-art { position:relative; width:100%;height:100%; }
+.explosion-flash-basic, .explosion-flash-rare { background: radial-gradient(ellipse at center,#c8ced41b,transparent 48%); }
+.explosion-flash-basic::before, .explosion-flash-rare::before { opacity:.07; }
+.explosion-flash-basic .skin-effect-art, .explosion-flash-rare .skin-effect-art { width:78%; height:78%; }
 .skin-rarity { display:inline-block; flex-shrink:0; align-self:flex-start; font:600 9px 'JetBrains Mono',monospace; letter-spacing:.02em; border:1px solid currentColor; border-radius:4px; padding:2px 4px; line-height:1.2; white-space:nowrap; }
 .skin-rarity-basic { color:#b5c3d6;background:#263142; }
-.skin-rarity-rare { color:#7de8b0;background:#183c30; }
+.skin-rarity-rare { color:#a0c2ae;background:#234137; }
 .skin-rarity-legendary { color:#d5a5ff;background:#39244d; }
 .skin-rarity-mythic { color:#ffcd83;background:#4b3224; }
 

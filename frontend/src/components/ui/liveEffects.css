@@ -1,0 +1,79 @@
+/* Overlay never captures board clicks; only its own explicit controls do. */
+.arena-live-effects {
+  position: fixed;
+  inset: 0;
+  z-index: 999;
+  pointer-events: none;
+  overflow: hidden;
+  isolation: isolate;
+  color: #fff;
+}
+.arena-live-effects--white { background: rgba(255,255,255,0.73); color: #15151c; }
+.arena-effect-title {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font: 900 clamp(2.4rem, 8vw, 8rem)/1.1 Arial, sans-serif;
+  text-shadow: 0 3px 20px #000b, 0 0 22px #65d8ff;
+  letter-spacing: 0.06em;
+  text-align: center;
+  padding: clamp(1rem, 5vw, 4rem);
+}
+.arena-effect-title span { animation: arena-effect-arrive 650ms cubic-bezier(.15,.7,.25,1) both; }
+.arena-live-effects--snow .arena-effect-title { color: #e6f4ff; }
+.arena-live-effects--confetti .arena-effect-title { color: #ffd962; }
+.arena-live-effects--hearts .arena-effect-title {
+  color: #ffbdd6;
+  font-family: Georgia, 'Times New Roman', serif;
+  font-style: italic;
+  text-shadow: 0 2px 6px #65022e, 0 0 24px #fa4a91;
+  letter-spacing: 0.035em;
+}
+.arena-live-effects--white .arena-effect-title { text-shadow: none; }
+.arena-live-effects--white .arena-effect-title span { font-size: clamp(4rem, 20vw, 16rem); animation-name: arena-effect-expand; }
+.arena-effect-rain { position: absolute; inset: 0; overflow: hidden; opacity: 0.87; }
+.arena-effect-particle {
+  position: absolute;
+  left: var(--fx-left);
+  top: -40px;
+  font-size: var(--fx-size);
+  animation: arena-effect-fall var(--fx-speed) var(--fx-delay) linear infinite;
+  will-change: transform;
+}
+.arena-effect-particle--snow { color: #f0fbff; text-shadow: 0 0 4px #aee4ff; }
+.arena-effect-particle--hearts { color: #ff6d9d; text-shadow: 0 1px 5px #6b1436; }
+.arena-effect-particle--confetti {
+  background: var(--fx-color);
+  width: 9px;
+  height: 15px;
+  border-radius: 2px;
+}
+.arena-effect-controls { position: absolute; top: max(12px, env(safe-area-inset-top)); right: 12px; display: flex; gap: 6px; pointer-events: auto; }
+.arena-effect-control {
+  color: #fff;
+  background: #232733e8;
+  border: 1px solid #ffffff50;
+  border-radius: 8px;
+  padding: 8px 12px;
+  font: 600 12px/1.2 Arial,sans-serif;
+  cursor: pointer;
+}
+.arena-effect-control:last-child { font-size: 20px; padding: 4px 11px; }
+.arena-effect-control:hover, .arena-effect-control:focus-visible { background: #424a60; outline: 2px solid #b9dfff; }
+@keyframes arena-effect-fall {
+  from { transform: translate3d(0, 0, 0) rotate(0deg); }
+  to { transform: translate3d(var(--fx-drift), calc(100dvh + 75px), 0) rotate(250deg); }
+}
+@keyframes arena-effect-arrive {
+  from { transform: scale(.85); opacity: .25; }
+  to { transform: scale(1); opacity: 1; }
+}
+@keyframes arena-effect-expand {
+  from { transform: scale(.3); opacity: .25; }
+  to { transform: scale(1); opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .arena-effect-rain { display: none; }
+  .arena-effect-title span, .arena-live-effects--white .arena-effect-title span { animation: none; }
+}

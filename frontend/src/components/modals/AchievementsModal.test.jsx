@@ -99,3 +99,37 @@ test('successful shop purchase dispatches only server-confirmed achievement IDs'
   expect(emitNewUnlocked).toHaveBeenCalledWith(['collect_mines_all']);
   expect(update).toHaveBeenCalledWith({coins:99,owned_items:['mine_cat']});
 });
+
+
+test('secret achievements remain at bottom, never show locked clues or bars, and reveal earned owner metadata only', async () => {
+  const hidden = [
+    { id: 'secret_01', secret:true, target:999, title:'LEAKED DEF TITLE', desc:'LEAKED DEF CONDITION' },
+    { id: 'secret_02', secret:true, target:0 },
+  ];
+  fetchAchievementDefs.mockResolvedValue({ achievements: [hidden[0], ...defs.achievements, hidden[1]] });
+  fetchMyAchievements.mockResolvedValue({
+    ...state, unlocked:{...state.unlocked,secret_02:100},
+    progress:{...state.progress,secret_01:999},
+    revealed:{
+      secret_01:{en:{title:'LEAKED STATE TITLE',condition:'LEAKED STATE CLUE'}},
+      secret_02:{en:{title:'Earned title',condition:'Earned clue'}},
+    }
+  });
+  await act(async () => root.render(<AchievementsModal open onClose={() => {}}/>));
+  const order=[...node.querySelectorAll('article[data-testid^="achievement-"]')].map(e=>e.dataset.testid);
+  expect(order.slice(-2)).toEqual(['achievement-secret_01','achievement-secret_02']);
+  expect(find('secret_01').textContent).toContain('achievements.secretTitle');
+  expect(find('secret_01').textContent).not.toContain('LEAKED');
+  expect(bar('secret_01')).toBeNull();
+  expect(find('secret_02').textContent).toContain('Earned title');
+  expect(find('secret_02').textContent).toContain('Earned clue');
+  expect(node.querySelector('[data-testid="achievement-count"]').textContent).toBe('2/7');
+});
+
+test('secret achievement toast is generic and never prints opaque ID', async () => {
+  getStoredNickname.mockReturnValue('secret-toast-test');
+  await act(async ()=>root.render(<AchievementBanner items={['secret_01']} onDone={()=>{}}/>));
+  const banner=node.querySelector('[data-testid="achievement-banner"]');
+  expect(banner.textContent).toContain('achievements.secretTitle');
+  expect(banner.textContent).not.toContain('secret_01');
+});

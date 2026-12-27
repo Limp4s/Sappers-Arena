@@ -22,12 +22,12 @@ const ensureLobbyAuth = async () => {
 
 const authedPost = async (url, body) => {
   await ensureLobbyAuth();
-  return axios.post(url, body, { headers: sessionHeaders() });
+  return axios.post(url, body, { headers: sessionHeaders(), timeout: 15000 });
 };
 
 export const createLobby = async (cfg) => (await authedPost(`${API}/lobbies`, cfg)).data;
 export const joinLobby = async (code) => (await authedPost(`${API}/lobbies/${normLobbyCode(code)}/join`, null)).data;
-export const getLobby = async (code) => (await axios.get(`${API}/lobbies/${normLobbyCode(code)}`)).data;
+export const getLobby = async (code) => { await ensureLobbyAuth(); return (await axios.get(`${API}/lobbies/${normLobbyCode(code)}`, { headers: sessionHeaders(), timeout: 15000 })).data; };
 export const startLobby = async (code) => (await authedPost(`${API}/lobbies/${normLobbyCode(code)}/start`, null)).data;
 export const submitLobbyResult = async (code) => (await authedPost(`${API}/lobbies/${normLobbyCode(code)}/result`, {})).data;
 export const cancelLobby = async (code) => (await authedPost(`${API}/lobbies/${normLobbyCode(code)}/cancel`, null)).data;

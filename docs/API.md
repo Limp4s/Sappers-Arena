@@ -37,3 +37,26 @@ Active WebSocket rounds are still process-local: a server restart may interrupt 
 - Account response and authenticated `GET /api/me` include own verified `email` and `email_verified`. Public, friend and ranked responses never expose these fields.
 
 Challenge IDs are opaque and code values must be exactly six decimal digits. The server validates expiry, attempt count, account identity and one-time use.
+
+## Temporary live effects
+
+An authenticated visible client may poll `POST /api/effects/poll` with `{client_id, active}` while its live-effects preference is enabled. Admins may request `POST /api/admin/effects` with `{effect}` from the fixed set `snow`, `confetti`, `hearts`, `white`. Both endpoints require an explicit valid session header. Effects are ephemeral: active recipients only, a short fixed expiry and global cooldown, no replay/history or arbitrary message/HTML injection. Clients can dismiss or disable them, and no effect requests browser or operating-system fullscreen.
+
+
+
+## Authenticated, staged password change
+
+Every endpoint requires the same authenticated session (header or cookie).
+- `POST /api/players/change-password/start` with `{old_password}` → `{confirmation_id, expires_in:300}`.
+- `POST /api/players/change-password/email` with no body → `{verification_required:true,challenge_id}`; uses only the player's bound verified address.
+- `POST /api/players/change-password/verify-code` with `{challenge_id,code}` → a 5-minute confirmation, without rotating password yet.
+- `POST /api/players/change-password/finish` with `{confirmation_id,new_password,confirm_password}` → `{ok:true,token}`; all prior sessions revoked, the current client receives a new token.
+- Existing direct `POST /api/players/change-password` with old/new passwords remains supported and rate-limited.
+
+The server checks credential version, immutable account ID, initiating session, expiry and atomic one-time consumption. Other sessions cannot redeem or resend password-change challenges.
+
+## Persistent matchmaking and achievements
+
+Public duel matchmaking stays owned by the signed-in application while the player switches menu tabs. Waiting lobbies remain cancelable; if a match already started, the game opens rather than silently abandoning the opponent. Public lobby codes are internal routing identifiers, not displayed in public duel UI.
+
+The catalog contains 60 entries; the last 10 are secret. Public definitions contain no secret conditions or progress. The authenticated achievement state reveals an owner's earned secret details only. Calendar visit achievements use server UTC time, and board-based feats are awarded only from authoritative game evidence.

@@ -564,7 +564,7 @@ export default function OnlineDuelGame({ config, onCoinsEarned }) {
             <div className="w-full" style={{ maxWidth: `min(100%, ${cols * 48}px)` }}>
               <div className="flex items-center justify-between gap-3 mb-3">
                 <div className="text-[10px] tracking-[0.25em] uppercase text-slate-400 font-display">
-                  {t('common.you')} · {safe}/{totalSafe} · {t('game.lives')} {lives}
+                  {t(mode.startsWith('battle_') ? 'battles.you' : 'common.you')} · {safe}/{totalSafe} · {t('game.lives')} {lives}
                 </div>
                 <div className="pill border border-[#00FF9D]/40 text-[10px] font-display neon-lime px-3 py-1">
                   {playerName || t('common.you')}
@@ -583,7 +583,7 @@ export default function OnlineDuelGame({ config, onCoinsEarned }) {
             <div className="w-full" style={{ maxWidth: `min(100%, ${cols * 48}px)` }}>
               <div className="flex items-center justify-between gap-3 mb-3">
                 <div className="text-[10px] tracking-[0.25em] uppercase text-slate-400 font-display">
-                  {t('common.opponent')} · {oppSafe}/{totalSafe} · {t('game.lives')} {oppLives}
+                  {t(mode.startsWith('battle_') ? 'battles.publicOpponent' : 'common.opponent')} · {oppSafe}/{totalSafe} · {t('game.lives')} {oppLives}
                 </div>
                 <div className="pill border border-[#FF2A6D]/40 text-[10px] font-display neon-coral px-3 py-1">
                   {opponent || t('common.opponent')}

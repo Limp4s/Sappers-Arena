@@ -8,6 +8,7 @@ INDEXES = (
     ("players", "email_normalized", {"unique": True, "name": "verified_email_unique",
          "partialFilterExpression": {"email_verified": True, "email_normalized": {"$type": "string"}}}),
     ("email_challenges", "expires_at", {"expireAfterSeconds": 0}),
+    ("password_change_grants", "expires_at", {"expireAfterSeconds": 0}),
     ("email_limits", "expires_at", {"expireAfterSeconds": 0}),
     ("lobbies", "expires_at", {"expireAfterSeconds": 0}),
     ("lobbies", [("host", 1), ("status", 1)], {}),

@@ -10,7 +10,7 @@ const computeMaxMines = (rows, cols) => {
   return Math.max(1, Math.min(Math.floor(total * 0.6), total - 10, 500));
 };
 
-export default function CustomView({ onStartCustom, onStartCustomWithLobby, player }) {
+export default function CustomView({ onStartCustom, onStartCustomWithLobby, player, matchmakingActive = false, onMatchmakingBlocked }) {
   const [rows, setRows] = useState(10);
   const [cols, setCols] = useState(10);
   const [mines, setMines] = useState(15);
@@ -44,7 +44,14 @@ export default function CustomView({ onStartCustom, onStartCustomWithLobby, play
     difficulty: 'custom', mode: 'custom', label: t('custom.title'),
   });
 
-  const handlePlay = () => onStartCustom(buildConfig());
+  const handlePlay = () => {
+    if (matchmakingActive) { onMatchmakingBlocked?.(); return; }
+    onStartCustom(buildConfig());
+  };
+  const openFriendLobby = () => {
+    if (matchmakingActive) { onMatchmakingBlocked?.(); return; }
+    setShowLobby(true);
+  };
 
   const presets = [
     { name: 'TRAINER', rows: 8,  cols: 8,  mines: 6,   lives: 5 },
@@ -113,7 +120,7 @@ export default function CustomView({ onStartCustom, onStartCustomWithLobby, play
             <button onClick={handlePlay} className="neon-btn flex-1 flex items-center justify-center gap-2 py-4 text-base" data-testid="start-custom-btn">
               <Play size={16} fill="currentColor" /> {t('custom.solo')}
             </button>
-            <button onClick={() => setShowLobby(true)} className="neon-btn neon-btn-coral flex-1 flex items-center justify-center gap-2 py-4 text-base" data-testid="open-friend-lobby-btn">
+            <button onClick={openFriendLobby} className="neon-btn neon-btn-coral flex-1 flex items-center justify-center gap-2 py-4 text-base" data-testid="open-friend-lobby-btn">
               <Users size={16} /> {t('custom.withFriend')}
             </button>
           </div>

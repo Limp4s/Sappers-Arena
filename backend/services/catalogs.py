@@ -136,3 +136,13 @@ ACHIEVEMENTS = [
     {"id": "daily_claim_1", "title": "Daily Claimer", "desc": "Забрать награду — святое."},
     {"id": "daily_streak_5", "title": "Daily Streak", "desc": "Дисциплина. Железная. Почти."},
 ]
+
+# New visible challenges, followed by opaque secret placeholders (always last).
+from .secret_achievements import SECRET_IDS
+ACHIEVEMENTS += [
+    {"id": "campaign_50", "title": "Expedition", "desc": "Complete 50 distinct campaign levels."},
+    {"id": "big_board_clear", "title": "Minefield Giant", "desc": "Clear a board of at least 400 cells and 80 mines."},
+    {"id": "precise_25", "title": "Precision Operator", "desc": "Clear a board with at least 25 correct flags and no incorrect flags."},
+    {"id": "skin_quartet", "title": "Full Outfit", "desc": "Own at least one skin in every shop category."},
+]
+ACHIEVEMENTS += [{"id": aid, "secret": True} for aid in SECRET_IDS]

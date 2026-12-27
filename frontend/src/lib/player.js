@@ -358,6 +358,40 @@ export const logout = async () => {
   clearSession();
 };
 
+// Two-stage, session-bound password changes; confirmation IDs stay only in the modal state.
+export const startPasswordChange = async oldPassword =>
+  (await axios.post(API + '/players/change-password/start', { old_password: oldPassword }, authOptions(true))).data;
+
+export const startPasswordChangeEmail = async () =>
+  (await axios.post(API + '/players/change-password/email', null, authOptions(true))).data;
+
+export const verifyPasswordChangeCode = async (challengeId, code) =>
+  (await axios.post(API + '/players/change-password/verify-code', { challenge_id: challengeId, code }, authOptions(true))).data;
+
+// Prevent an in-flight /me using a just-revoked token from clearing the
+// session while the new token is arriving. The marker is account/token scoped.
+let pendingPasswordChange = null;
+export const isPasswordChangePending = (token, nickname) =>
+  !!pendingPasswordChange && pendingPasswordChange.token === token &&
+  _userKey(pendingPasswordChange.nickname) === _userKey(nickname);
+
+export const finishPasswordChange = async (confirmationId, password, repeatPassword) => {
+  const priorToken = getToken();
+  const priorNick = getStoredNickname();
+  const marker = {token: priorToken, nickname: priorNick};
+  pendingPasswordChange = marker;
+  try {
+    const data = (await axios.post(API + '/players/change-password/finish', {
+      confirmation_id: confirmationId, new_password: password, confirm_password: repeatPassword,
+    }, authOptions(true))).data;
+    if (data?.ok !== true || !data.token) throw new Error('Password change incomplete');
+    if (getToken() === priorToken && getStoredNickname() === priorNick) saveSession(priorNick, data.token, isAdmin());
+    return data;
+  } finally {
+    if (pendingPasswordChange === marker) pendingPasswordChange = null;
+  }
+};
+
 export const changePassword = async (oldPw, newPw) => {
   try {
     const response = await axios.post(`${API}/players/change-password`, { old_password: oldPw, new_password: newPw }, { headers: authHeaders() });

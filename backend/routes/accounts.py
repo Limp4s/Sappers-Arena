@@ -2,8 +2,8 @@
 import uuid
 from backend.core.auth import authenticate_session, credential_version, credential_selector, hash_password as _hash_password, validate_password as _validate_password, verify_password as _verify_password, password_needs_upgrade
 from backend.core.dependencies import ROOT_ADMIN_NICK_LOWER, _create_session, _ensure_player_ids, _get_player, _is_admin_nick, _next_player_num, _public_player, _private_player, _sanitize_player, _validate_nick, require_session
-from backend.models.schemas import (ChangePasswordRequest, LoginRequest, RegisterRequest, EmailChallengeRequest, VerifyEmailRequest, BindEmailRequest, ForgotPasswordRequest, ResetPasswordRequest)
-from backend.services import email_auth
+from backend.models.schemas import (ChangePasswordRequest, LoginRequest, RegisterRequest, EmailChallengeRequest, VerifyEmailRequest, BindEmailRequest, ForgotPasswordRequest, ResetPasswordRequest, StartPasswordChangeRequest, FinishPasswordChangeRequest)
+from backend.services import email_auth, password_change
 from backend.services.catalogs import STARTER_COINS
 from backend.services.progression import _league_for_rating
 from backend.services.rewards import _ach_recheck_and_persist
@@ -191,8 +191,18 @@ async def verify_email(request: Request, payload: VerifyEmailRequest, response: 
 
 @router.post("/players/resend-code")
 @runtime.limiter.limit("5/minute;20/hour")
-async def resend_code(request: Request, payload: EmailChallengeRequest):
+async def resend_code(request: Request, payload: EmailChallengeRequest,
+    x_session_token: Optional[str] = Header(default=None, alias="X-Session-Token"),
+    session_token: Optional[str] = Cookie(default=None, alias="session_token")):
     config = email_auth.require_enabled()
+    pending = await runtime.db.email_challenges.find_one({"_id": payload.challenge_id}, {"purpose": 1, "target": 1})
+    if pending and pending.get("purpose") == "change_password":
+        token = x_session_token or session_token
+        nick = await authenticate_session(runtime.db, token)
+        if not nick:
+            raise HTTPException(401, "Account authentication required.")
+        player = await _get_player(nick)
+        _check_password_change_target(pending, player, token)
     await email_auth.resend_challenge(runtime.db, config, payload.challenge_id)
     return {"ok": True}
 
@@ -257,33 +267,125 @@ async def mark_onboarding_done(nick: str = Depends(require_session)):
     return {"ok": True}
 
 
-@router.post("/players/change-password")
-async def change_password(payload: ChangePasswordRequest, nick: str = Depends(require_session), response: Response = None):
+async def _password_change_actor(nick, token):
+    if await authenticate_session(runtime.db, token) != nick:
+        raise HTTPException(401, "Account authentication required.")
     player = await _get_player(nick)
     if not player:
-        raise HTTPException(status_code=404, detail="Player not found.")
-    if not _verify_password(payload.old_password, player.get("password_hash", "")):
-        raise HTTPException(status_code=401, detail="Old password incorrect.")
-    _validate_password(payload.new_password)
+        raise HTTPException(404, "Player not found.")
+    player = await _ensure_player_ids(player)
+    if not player or await authenticate_session(runtime.db, token) != nick:
+        raise HTTPException(401, "Account credentials changed.")
+    return player
+
+
+def _check_password_change_target(pending, player, token):
+    subject = password_change.subject(player, token)
+    target = pending.get("target") or {}
+    if any(target.get(key) != value for key, value in subject.items()):
+        raise HTTPException(401, "Account authentication required.")
+
+
+async def _rotate_password(player, new_password, response):
+    _validate_password(new_password)
+    nick = player["nickname"]
     version = credential_version(player)
     result = await runtime.db.players.update_one(
-        {"nickname_lower": player["nickname_lower"], "password_hash": player.get("password_hash"),
-         **credential_selector(version)},
-        {"$set": {"password_hash": _hash_password(payload.new_password)}, "$inc": {"auth_version": 1}},
+        {"nickname_lower": player["nickname_lower"], "player_uuid": player["player_uuid"],
+         "password_hash": player.get("password_hash"), **credential_selector(version)},
+        {"$set": {"password_hash": _hash_password(new_password)}, "$inc": {"auth_version": 1}},
     )
     if not result.matched_count:
         raise HTTPException(409, "Account changed. Please sign in again.")
     await runtime.db.sessions.delete_many({"nickname": nick})
-    new_token = await _create_session(nick, response, version=version + 1, player_uuid=player.get("player_uuid"))
+    new_token = await _create_session(nick, response, version=version + 1, player_uuid=player["player_uuid"])
     return {"ok": True, "token": new_token}
+
+
+@router.post("/players/change-password/start")
+@runtime.limiter.limit("5/minute;20/hour")
+async def start_password_change(request: Request, payload: StartPasswordChangeRequest,
+    nick: str = Depends(require_session),
+    x_session_token: Optional[str] = Header(default=None, alias="X-Session-Token"),
+    session_token: Optional[str] = Cookie(default=None, alias="session_token")):
+    token = x_session_token or session_token
+    player = await _password_change_actor(nick, token)
+    if not _verify_password(payload.old_password, player.get("password_hash")):
+        raise HTTPException(401, "Old password incorrect.")
+    return await password_change.issue_grant(runtime.db, player, token)
+
+
+@router.post("/players/change-password/email")
+@runtime.limiter.limit("5/minute;20/hour")
+async def start_password_change_email(request: Request, background_tasks: BackgroundTasks,
+    nick: str = Depends(require_session),
+    x_session_token: Optional[str] = Header(default=None, alias="X-Session-Token"),
+    session_token: Optional[str] = Cookie(default=None, alias="session_token")):
+    token = x_session_token or session_token
+    player = await _password_change_actor(nick, token)
+    if player.get("email_verified") is not True or not player.get("email_normalized"):
+        raise HTTPException(403, "Verified email required.")
+    config = email_auth.require_enabled()
+    challenge = await email_auth.issue_challenge(
+        runtime.db, config, purpose="change_password", email=player["email_normalized"],
+        fields=password_change.subject(player, token), background_tasks=background_tasks)
+    return {"verification_required": True, "challenge_id": challenge}
+
+
+@router.post("/players/change-password/verify-code")
+@runtime.limiter.limit("15/minute;45/hour")
+async def verify_password_change_code(request: Request, payload: VerifyEmailRequest,
+    nick: str = Depends(require_session),
+    x_session_token: Optional[str] = Header(default=None, alias="X-Session-Token"),
+    session_token: Optional[str] = Cookie(default=None, alias="session_token")):
+    token = x_session_token or session_token
+    player = await _password_change_actor(nick, token)
+    pending = await runtime.db.email_challenges.find_one({"_id": payload.challenge_id, "purpose": "change_password"})
+    if not pending or pending.get("consumed_at") is not None:
+        raise HTTPException(400, "Invalid or expired confirmation code.")
+    _check_password_change_target(pending, player, token)
+    if player.get("email_verified") is not True or pending.get("email_normalized") != player.get("email_normalized"):
+        raise HTTPException(403, "Verified email required.")
+    config = email_auth.require_enabled()
+    await email_auth.consume_challenge(runtime.db, config, payload.challenge_id, payload.code, ["change_password"])
+    return await password_change.issue_grant(runtime.db, player, token)
+
+
+@router.post("/players/change-password/finish")
+@runtime.limiter.limit("5/minute;20/hour")
+async def finish_password_change(request: Request, payload: FinishPasswordChangeRequest, response: Response,
+    nick: str = Depends(require_session),
+    x_session_token: Optional[str] = Header(default=None, alias="X-Session-Token"),
+    session_token: Optional[str] = Cookie(default=None, alias="session_token")):
+    token = x_session_token or session_token
+    player = await _password_change_actor(nick, token)
+    if payload.new_password != payload.confirm_password:
+        raise HTTPException(422, "Passwords do not match.")
+    _validate_password(payload.new_password)
+    await password_change.consume_grant(runtime.db, payload.confirmation_id, player, token)
+    return await _rotate_password(player, payload.new_password, response)
+
+
+@router.post("/players/change-password")
+@runtime.limiter.limit("5/minute;20/hour")
+async def change_password(request: Request, payload: ChangePasswordRequest, response: Response,
+    nick: str = Depends(require_session),
+    x_session_token: Optional[str] = Header(default=None, alias="X-Session-Token"),
+    session_token: Optional[str] = Cookie(default=None, alias="session_token")):
+    # Preserve the older client's authenticated, one-shot route.
+    player = await _password_change_actor(nick, x_session_token or session_token)
+    if not _verify_password(payload.old_password, player.get("password_hash")):
+        raise HTTPException(401, "Old password incorrect.")
+    return await _rotate_password(player, payload.new_password, response)
 
 
 @router.get("/me")
 async def me(nick: str = Depends(require_session)):
-    await _ach_recheck_and_persist(nick)
+    new_unlocked = await _ach_recheck_and_persist(nick, visit_at=datetime.now(timezone.utc))
     player = await _get_player(nick)
     player = await _ensure_player_ids(player)
     out = _private_player(player)
+    out["new_unlocked"] = new_unlocked or []
     try:
         rating = max(0, int(out.get("rating", 500) if out.get("rating") is not None else 500))
         place = (await runtime.db.players.count_documents({"rating": {"$gt": rating}})) + 1

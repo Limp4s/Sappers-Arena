@@ -98,6 +98,16 @@ class ResetPasswordRequest(VerifyEmailRequest):
     new_password: str = Field(..., min_length=8, max_length=100)
 
 
+class StartPasswordChangeRequest(BaseModel):
+    old_password: str = Field(..., min_length=1, max_length=100)
+
+
+class FinishPasswordChangeRequest(BaseModel):
+    confirmation_id: str = Field(..., min_length=20, max_length=100)
+    new_password: str = Field(..., min_length=8, max_length=100)
+    confirm_password: str = Field(..., min_length=8, max_length=100)
+
+
 class ChangePasswordRequest(BaseModel):
     old_password: str = Field(..., min_length=1, max_length=100)
     new_password: str = Field(..., min_length=8, max_length=100)

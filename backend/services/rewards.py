@@ -10,8 +10,8 @@ from backend.services import achievements
 from backend import game_authority as authority
 
 
-async def _ach_recheck_and_persist(nick: str):
-    return await achievements.recheck_and_persist(runtime.db, _get_player, nick)
+async def _ach_recheck_and_persist(nick: str, *, visit_at=None):
+    return await achievements.recheck_and_persist(runtime.db, _get_player, nick, visit_at=visit_at)
 
 
 async def _ensure_daily_window(player: dict) -> dict:

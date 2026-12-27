@@ -3,6 +3,7 @@ import { Users, Activity, Database, Settings, Search, Key, Trash2, Shield, Shiel
 import { adminResetPassword, adminResetPlayer, adminDeletePlayer, isOwnerNick } from '../../lib/player';
 import { adminPromotePlayer, adminDemotePlayer, adminGetStats, adminGetLobbies, adminDbCheck, adminListPlayers } from '../../lib/lobby';
 import { t, useLang } from '../../lib/i18n';
+import AdminEffectsSettings from './AdminEffectsSettings';
 
 const ROOT_ADMIN = 'limp4';
 
@@ -198,10 +199,11 @@ export default function AdminDashboard() {
             { id: 'players', icon: Users, label: 'Игроки' },
             { id: 'lobbies', icon: Activity, label: 'Лобби' },
             { id: 'system', icon: Database, label: 'Система' },
-            { id: 'settings', icon: Settings, label: 'Настройки' },
+            { id: 'settings', icon: Settings, label: t('common.settings') },
           ].map(tab => (
             <button
               key={tab.id}
+              data-testid={'admin-tab-'+tab.id}
               onClick={() => setActiveTab(tab.id)}
               className={`neon-btn flex items-center gap-2 px-4 py-2 ${activeTab === tab.id ? 'neon-btn' : 'opacity-60'}`}
             >
@@ -381,16 +383,8 @@ export default function AdminDashboard() {
         )}
 
         {/* Settings Tab */}
-        {activeTab === 'settings' && (
-          <div className="space-y-4">
-            <div className="glass-panel-light rounded-lg p-4">
-              <h2 className="font-display text-lg font-bold neon-cyan mb-4">Глобальные настройки</h2>
-              <div className="text-slate-400 text-sm">
-                Настройки в разработке...
-              </div>
-            </div>
-          </div>
-        )}
+        {activeTab === 'settings' && <AdminEffectsSettings />}
+
       </div>
 
       {/* Password Modal */}

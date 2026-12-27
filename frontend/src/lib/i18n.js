@@ -3081,6 +3081,21 @@ for (const [lang, words] of Object.entries(EMAIL_AUTH_TEXT)) {
   EMAIL_AUTH_KEYS.forEach((key, index) => _setPath(DICTS[lang], 'emailAuth.' + key, words[index]));
 }
 
+// Password-change confirmation stages in all supported languages.
+const PASSWORD_CHANGE_TEXT = {
+  en: ['Verify current password','Send a code to my email','Confirmation expired. Verify your identity again.'],
+  ru: ['Проверить старый пароль','Отправить код на почту','Подтверждение истекло. Подтверди личность снова.'],
+  uk: ['Перевірити старий пароль','Надіслати код на пошту','Підтвердження минуло. Підтвердь особу знову.'],
+  cs: ['Ověřit stávající heslo','Poslat kód na e-mail','Platnost potvrzení vypršela. Ověřte se znovu.'],
+  es: ['Verificar la contraseña actual','Enviar código a mi correo','La confirmación caducó. Verifica tu identidad de nuevo.'],
+  fr: ['Vérifier le mot de passe actuel','Envoyer un code par e-mail','Confirmation expirée. Vérifiez à nouveau votre identité.'],
+  de: ['Aktuelles Passwort prüfen','Code an meine E-Mail senden','Bestätigung abgelaufen. Bestätige deine Identität erneut.'],
+  zh: ['验证当前密码','向邮箱发送验证码','确认已过期，请重新验证身份。'],
+};
+for (const [lang, words] of Object.entries(PASSWORD_CHANGE_TEXT)) {
+  ['verifyOldPassword','useEmailCode','passwordConfirmationExpired'].forEach((key, index) => _setPath(DICTS[lang], 'profile.' + key, words[index]));
+}
+
 // Rematch feedback is shown without leaving the finished duel.
 const REMATCH_KEYS = ['rematchTimeout','rematchCancelled','rematchRejected','rematchRankedCooldown','rematchReconnecting','rematchWaiting'];
 const REMATCH_TEXT = {
@@ -3095,6 +3110,122 @@ const REMATCH_TEXT = {
 };
 for (const [lang, words] of Object.entries(REMATCH_TEXT)) {
   REMATCH_KEYS.forEach((key,index) => _setPath(DICTS[lang], 'game.' + key, words[index]));
+}
+
+// Achievement expansion: only public descriptions, secret details stay on server.
+const EXTRA_ACHIEVEMENT_TEXT = {
+  "en": [
+    "Secret achievement",
+    "Expedition",
+    "Complete 50 distinct campaign levels.",
+    "Minefield Giant",
+    "Clear a board of at least 400 cells and 80 mines.",
+    "Precision Operator",
+    "Clear a board with at least 25 correct flags and no incorrect flags.",
+    "Full Outfit",
+    "Own at least one skin in every shop category."
+  ],
+  "ru": [
+    "Секретное достижение",
+    "Экспедиция",
+    "Пройди 50 разных уровней кампании.",
+    "Гигант минного поля",
+    "Очисти поле минимум из 400 клеток и 80 мин.",
+    "Оператор точности",
+    "Очисти поле, поставив не менее 25 правильных флагов и ни одного ошибочного.",
+    "Полный комплект",
+    "Получи хотя бы один скин в каждой категории магазина."
+  ],
+  "uk": [
+    "Секретне досягнення",
+    "Експедиція",
+    "Пройди 50 різних рівнів кампанії.",
+    "Гігант мінного поля",
+    "Очисти поле щонайменше з 400 клітинок та 80 мін.",
+    "Оператор точності",
+    "Очисти поле, встановивши не менше 25 правильних прапорців і жодного помилкового.",
+    "Повний комплект",
+    "Отримай хоча б один скін у кожній категорії магазину."
+  ],
+  "cs": [
+    "Tajný úspěch",
+    "Expedice",
+    "Dokonči 50 různých úrovní kampaně.",
+    "Obr minového pole",
+    "Vyčisti pole alespoň se 400 políčky a 80 minami.",
+    "Mistr přesnosti",
+    "Vyčisti pole alespoň s 25 správnými vlajkami a žádnou chybnou.",
+    "Kompletní výbava",
+    "Vlastni aspoň jeden skin v každé kategorii obchodu."
+  ],
+  "es": [
+    "Logro secreto",
+    "Expedición",
+    "Completa 50 niveles distintos de campaña.",
+    "Gigante del campo minado",
+    "Despeja un tablero de al menos 400 casillas y 80 minas.",
+    "Operador de precisión",
+    "Despeja un tablero con al menos 25 banderas correctas y ninguna incorrecta.",
+    "Equipo completo",
+    "Posee al menos un aspecto en cada categoría de la tienda."
+  ],
+  "fr": [
+    "Succès secret",
+    "Expédition",
+    "Termine 50 niveaux différents de campagne.",
+    "Géant du champ de mines",
+    "Nettoie un plateau d’au moins 400 cases et 80 mines.",
+    "Opérateur de précision",
+    "Nettoie un plateau avec au moins 25 drapeaux corrects et aucun incorrect.",
+    "Tenue complète",
+    "Possède au moins une apparence dans chaque catégorie de la boutique."
+  ],
+  "de": [
+    "Geheimer Erfolg",
+    "Expedition",
+    "Schließe 50 verschiedene Kampagnenlevel ab.",
+    "Minenfeldriese",
+    "Räume ein Feld mit mindestens 400 Feldern und 80 Minen.",
+    "Präzisionsoperator",
+    "Räume ein Feld mit mindestens 25 richtigen Flaggen und keiner falschen.",
+    "Komplette Ausrüstung",
+    "Besitze mindestens einen Skin in jeder Shop-Kategorie."
+  ],
+  "zh": [
+    "秘密成就",
+    "远征",
+    "完成50个不同的战役关卡。",
+    "雷区巨人",
+    "清空至少400格且80颗地雷的棋盘。",
+    "精准操作员",
+    "清空棋盘，至少正确标记25个旗帜且无错误旗帜。",
+    "全套装备",
+    "商店每个类别至少拥有一个皮肤。"
+  ]
+};
+const EXTRA_VISIBLE_ACHIEVEMENTS = ['campaign_50','big_board_clear','precise_25','skin_quartet'];
+for (const [lang, words] of Object.entries(EXTRA_ACHIEVEMENT_TEXT)) {
+  _setPath(DICTS[lang], 'achievements.secretTitle', words[0]);
+  EXTRA_VISIBLE_ACHIEVEMENTS.forEach((id,index) => {
+    _setPath(DICTS[lang], 'achievements.items.' + id + '.title', words[1+2*index]);
+    _setPath(DICTS[lang], 'achievements.items.' + id + '.cond', words[2+2*index]);
+  });
+}
+
+// Public matchmaking labels, persistent queue and cancellation feedback.
+const MATCHMAKING_KEYS = ['you','publicOpponent','cancelling','searchFailed','searchEnded','searchReconnecting','cancelFailed','cancelBeforeGame','searchOffline'];
+const MATCHMAKING_TEXT = {
+  en: ['You','Opponent','Cancelling…','Could not find a match. Try again.','Search ended. Start a new search.','Connection interrupted. Reconnecting…','Cancellation not confirmed. Try again.','Cancel matchmaking before starting another game.','Matchmaking requires an online account.'],
+  ru: ['Вы','Противник','Отмена…','Не удалось найти матч. Попробуй снова.','Поиск завершён. Начни новый поиск.','Соединение прервано. Восстанавливаем его…','Отмена не подтверждена. Попробуй снова.','Отмени поиск перед началом другой игры.','Для поиска нужен онлайн-аккаунт.'],
+  uk: ['Ви','Противник','Скасування…','Не вдалося знайти матч. Спробуй знову.','Пошук завершено. Почни новий пошук.','З’єднання перервано. Відновлюємо його…','Скасування не підтверджено. Спробуй знову.','Скасуй пошук перед початком іншої гри.','Для пошуку потрібен онлайн-акаунт.'],
+  cs: ['Vy','Soupeř','Rušení…','Zápas se nepodařilo najít. Zkus to znovu.','Hledání skončilo. Spusť nové hledání.','Spojení přerušeno. Obnovuji ho…','Zrušení nepotvrzeno. Zkus to znovu.','Před spuštěním jiné hry zruš hledání.','Hledání vyžaduje online účet.'],
+  es: ['Tú','Oponente','Cancelando…','No se encontró partida. Inténtalo de nuevo.','Búsqueda finalizada. Inicia otra.','Conexión interrumpida. Reconectando…','Cancelación sin confirmar. Inténtalo de nuevo.','Cancela la búsqueda antes de empezar otra partida.','La búsqueda requiere una cuenta en línea.'],
+  fr: ['Vous','Adversaire','Annulation…','Impossible de trouver une partie. Réessayez.','Recherche terminée. Lancez-en une autre.','Connexion interrompue. Reconnexion…','Annulation non confirmée. Réessayez.','Annulez la recherche avant de lancer une autre partie.','La recherche nécessite un compte en ligne.'],
+  de: ['Du','Gegner','Abbrechen…','Kein Match gefunden. Versuche es erneut.','Suche beendet. Starte eine neue Suche.','Verbindung unterbrochen. Wiederverbinden…','Abbruch nicht bestätigt. Versuche es erneut.','Brich die Suche ab, bevor du ein anderes Spiel startest.','Matchmaking benötigt ein Online-Konto.'],
+  zh: ['你','对手','正在取消…','无法匹配，请重试。','搜索已结束，请重新开始。','连接中断，正在重连…','取消未确认，请重试。','开始其他游戏前请取消匹配。','匹配需要在线账户。'],
+};
+for (const [lang, words] of Object.entries(MATCHMAKING_TEXT)) {
+  MATCHMAKING_KEYS.forEach((key,index) => _setPath(DICTS[lang], 'battles.' + key, words[index]));
 }
 
 const KEY = 'mg_lang';
