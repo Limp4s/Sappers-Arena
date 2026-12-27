@@ -62,11 +62,26 @@ def utc_datetime(value):
         return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
     return None
 
+def credential_version(player):
+    """Missing version belongs to pre-migration accounts and sessions."""
+    try:
+        return int(player.get("auth_version") or 0)
+    except (TypeError, ValueError):
+        return -1
+
+
+def credential_selector(version):
+    return {"auth_version": version} if version else {"auth_version": {"$in": [None, 0]}}
+
+
 async def authenticate_session(db, token: str):
     if not isinstance(token, str) or not token or len(token) > 128:
         return None
-    session = await db.sessions.find_one({"token": token})
-    if not session or not isinstance(session.get("nickname"), str):
+    sessions = await db.sessions.find({"token": token}).limit(2).to_list(length=2)
+    if len(sessions) != 1:
+        return None
+    session = sessions[0]
+    if not isinstance(session.get("nickname"), str):
         return None
     created = utc_datetime(session.get("created_at"))
     explicit = session.get("expires_at")
@@ -81,18 +96,41 @@ async def authenticate_session(db, token: str):
     if expiry <= now:
         return None
     # A deleted account must not retain an authenticated session.
-    player = await db.players.find_one({"nickname_lower": session["nickname"].lower()}, {"nickname": 1})
-    if not player:
+    players = await db.players.find({"nickname_lower": session["nickname"].lower()}, {"nickname": 1, "auth_version": 1, "player_uuid": 1}).limit(2).to_list(length=2)
+    if len(players) != 1:
         return None
+    player = players[0]
+    if credential_version(player) < 0 or credential_version(player) != credential_version(session):
+        return None
+    if session.get("player_uuid") and session["player_uuid"] != player.get("player_uuid"):
+        return None
+    # Bind pre-migration sessions lazily to an immutable account id.
+    if not session.get("player_uuid") and player.get("player_uuid"):
+        await db.sessions.update_one({"token": token, "player_uuid": None}, {"$set": {"player_uuid": player["player_uuid"]}})
     last_seen = utc_datetime(session.get("last_seen_at"))
     if not last_seen or last_seen < now - timedelta(minutes=1):
         await db.sessions.update_one({"token": token}, {"$set": {"last_seen_at": now}})
     return player.get("nickname")
 
 
-async def create_session(db, nickname, response, *, secure=True, same_site="lax"):
+async def create_session(db, nickname, response, *, secure=True, same_site="lax", version=None, player_uuid=None):
+    players = await db.players.find({"nickname_lower": nickname.lower()}, {"auth_version": 1, "player_uuid": 1}).limit(2).to_list(length=2)
+    if len(players) != 1:
+        raise HTTPException(401, "Account no longer exists.")
+    player = players[0]
+    actual_version = credential_version(player)
+    if actual_version < 0 or (version is not None and version != actual_version):
+        raise HTTPException(401, "Account credentials changed.")
+    if player_uuid is not None and player_uuid != player.get("player_uuid"):
+        raise HTTPException(401, "Account credentials changed.")
+    version = actual_version
+    player_uuid = player.get("player_uuid")
+    try:
+        await db.sessions.create_index("token", unique=True)
+    except Exception:
+        raise HTTPException(503, "Session service temporarily unavailable.") from None
     token = secrets.token_urlsafe(32)
     now = datetime.now(timezone.utc)
-    await db.sessions.insert_one({"token": token, "nickname": nickname, "created_at": now, "last_seen_at": now, "expires_at": now + SESSION_LIFETIME})
+    await db.sessions.insert_one({"token": token, "nickname": nickname, "auth_version": version, "player_uuid": player_uuid, "created_at": now, "last_seen_at": now, "expires_at": now + SESSION_LIFETIME})
     response.set_cookie("session_token", token, httponly=True, secure=secure, samesite=same_site, max_age=int(SESSION_LIFETIME.total_seconds()))
     return token

@@ -26,7 +26,8 @@ def _validate_nick(nick: str) -> str:
 
 
 async def _get_player(nick: str):
-    return await runtime.db.players.find_one({"nickname_lower": (nick or "").lower()}, {"_id": 0})
+    matches = await runtime.db.players.find({"nickname_lower": (nick or "").lower()}, {"_id": 0}).limit(2).to_list(length=2)
+    return matches[0] if len(matches) == 1 else None
 
 
 async def _next_player_num() -> int:
@@ -56,12 +57,15 @@ def _is_root_admin(nick: str) -> bool:
 
 def _sanitize_player(doc: dict) -> dict:
     if not doc: return None
-    doc = dict(doc)
-    doc.pop("_id", None)
-    doc.pop("nickname_lower", None)
-    doc.pop("password_hash", None)
-    for key in ("settled_games", "auth_version", "session_hash", "session_token"):
-        doc.pop(key, None)
+    # Explicit account-response fields prevent future auth metadata from
+    # appearing in profile, shop, daily, or administrative response payloads.
+    allowed = ("nickname", "player_uuid", "player_num", "player_num_prev", "coins", "owned_items",
+               "rating", "onboarding_done", "is_admin", "created_at", "friends",
+               "friend_requests_pending", "friend_requests_sent", "campaign_progress",
+               "daily_window", "daily_active", "daily_progress", "daily_claimed",
+               "achievements_unlocked", "achievements_stats", "hidden_ranked",
+               "hidden_ranked_rating", "league", "ranked_place")
+    doc = {key: doc[key] for key in allowed if key in doc}
     doc.setdefault("player_uuid", None)
     doc.setdefault("player_num", None)
     doc.setdefault("coins", STARTER_COINS)
@@ -75,10 +79,20 @@ def _sanitize_player(doc: dict) -> dict:
     return doc
 
 
+def _private_player(doc: dict) -> dict:
+    player = _sanitize_player(doc)
+    if not player:
+        return player
+    verified = doc.get("email_verified") is True
+    player["email_verified"] = verified
+    player["email"] = doc.get("email_normalized") if verified else None
+    return player
+
+
 def _public_player(doc: dict) -> dict:
     player = _sanitize_player(doc)
     public = ("nickname", "player_uuid", "player_num", "is_admin", "rating", "owned_items",
-              "league", "ranked_place", "achievements_stats", "achievements_unlocked")
+              "league", "ranked_place")
     return {key: player[key] for key in public if key in player}
 
 
@@ -94,8 +108,8 @@ def _parse_iso_to_epoch_seconds(v: Optional[str]) -> Optional[int]:
         return None
 
 
-async def _create_session(nick: str, response: Response) -> str:
-    return await create_session(runtime.db, nick, response, secure=runtime.COOKIE_SECURE, same_site=runtime.COOKIE_SAMESITE)
+async def _create_session(nick: str, response: Response, *, version=None, player_uuid=None) -> str:
+    return await create_session(runtime.db, nick, response, secure=runtime.COOKIE_SECURE, same_site=runtime.COOKIE_SAMESITE, version=version, player_uuid=player_uuid)
 
 
 async def require_session(

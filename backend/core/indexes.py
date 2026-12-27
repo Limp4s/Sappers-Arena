@@ -5,6 +5,14 @@ logger = logging.getLogger(__name__)
 
 INDEXES = (
     ("players", "nickname_lower", {"unique": True}),
+    ("players", "email_normalized", {"unique": True, "name": "verified_email_unique",
+         "partialFilterExpression": {"email_verified": True, "email_normalized": {"$type": "string"}}}),
+    ("email_challenges", "expires_at", {"expireAfterSeconds": 0}),
+    ("email_limits", "expires_at", {"expireAfterSeconds": 0}),
+    ("lobbies", "expires_at", {"expireAfterSeconds": 0}),
+    ("lobbies", [("host", 1), ("status", 1)], {}),
+    ("lobbies", [("guest", 1), ("status", 1)], {}),
+    ("active_games", [("owner", 1), ("mode", 1), ("opponent", 1), ("finished_at", -1)], {}),
     ("players", [("rating", -1)], {}),
     ("players", [("coins", -1)], {}),
     ("leaderboard", [("mode", 1)], {}),

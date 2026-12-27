@@ -261,88 +261,96 @@ export const checkNickAvailable = async (nick) => {
   }
 };
 
-export const registerNick = async (nick, password) => {
-  const errNick = validateNickFormat(nick);
-  if (errNick) {
-    const e = new Error(errNick);
-    e.response = { data: { detail: errNick } };
-    throw e;
-  }
-  const errPw = validatePassword(password);
-  if (errPw) {
-    const e = new Error(errPw);
-    e.response = { data: { detail: errPw } };
-    throw e;
-  }
+export const validateEmail = email => typeof email === 'string' && email.length <= 254 &&
+  /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
 
+const authOptions = (authenticated = false) => ({
+  timeout: 20000,
+  ...(authenticated ? { headers: authHeaders() } : {}),
+});
+
+export const fetchAuthConfig = async () => {
   try {
-    const response = await axios.post(`${API}/players/register`, { nickname: nick, password });
-    const data = response.data;
-    
-    // Save session after successful registration
-    if (data?.token) {
-      saveSession(nick, data.token, data?.player?.is_admin);
-    }
-    
-    return data;
+    const data = (await axios.get(API + '/auth/config', authOptions())).data;
+    if (typeof data?.email_enabled !== 'boolean') throw new Error('Invalid auth config');
+    return { email_enabled: data.email_enabled, email_required: data.email_required === true };
   } catch (error) {
-    // If the server responded with a validation/auth error, do not create an offline account.
-    if (error?.response) throw error;
-
-    const key = _userKey(nick);
-    const users = _loadUsers();
-    if (users[key]) {
-      const e = new Error('Already taken.');
-      e.response = { data: { detail: 'Already taken.' } };
-      throw e;
-    }
-
-    if (key === OFFLINE_ADMIN_NICK) {
-      const e = new Error('Owner callsign is reserved.');
-      e.response = { data: { detail: 'Owner callsign is reserved.' } };
-      throw e;
-    }
-
-    const salt = crypto.getRandomValues(new Uint8Array(16));
-    const saltHex = _toHex(salt);
-    const pwHash = await _hashPassword(password, saltHex);
-
-    const id = _ensurePlayerId(nick);
-
-    const userDoc = {
-      id,
-      nickname: nick,
-      salt: saltHex,
-      password_hash: pwHash,
-      is_admin: false,
-      coins: 0,
-      owned_items: [],
-      rating: 500,
-      created_at: Date.now(),
-    };
-    users[key] = userDoc;
-    _saveUsers(users);
-
-    const token = _makeOfflineToken(nick);
-    saveSession(nick, token, false);
-    return { player: _offlinePlayerDoc(userDoc), token };
+    // Older, pre-email deployments can still use their existing nickname flow.
+    if (error?.response?.status === 404) return { email_enabled: false, email_required: false };
+    throw error;
   }
 };
 
-export const loginNick = async (nick, password) => {
-  try {
-    const response = await axios.post(`${API}/players/login`, { nickname: nick, password });
-    const data = response.data;
-    
-    // Save session after successful login
-    if (data?.token) {
-      saveSession(nick, data.token, data?.player?.is_admin);
-    }
-    
-    return data;
-  } catch (error) {
-    throw error;
+function saveAuthReceipt(data) {
+  const nickname = data?.player?.nickname;
+  if (typeof nickname !== 'string' || !nickname || !isOnlineToken(data?.token)) {
+    throw new Error('Missing authenticated session');
   }
+  saveSession(nickname, data.token, data.player.is_admin === true);
+  return data;
+}
+
+export const registerNick = async (nick, password, email) => {
+  const problem = validateNickFormat(nick) || validatePassword(password);
+  if (problem) throw new Error(problem);
+  if (email != null && !validateEmail(email)) throw new Error('Invalid email');
+  const body = { nickname: nick, password };
+  if (email != null) body.email = email.trim();
+  const data = (await axios.post(API + '/players/register', body, authOptions())).data;
+  if (data?.verification_required === true && data?.challenge_id) return data;
+  // Email registration may not downgrade to an unverified legacy/local account.
+  if (email != null && data?.player?.email_verified !== true) throw new Error('Email must be verified');
+  return saveAuthReceipt(data);
+};
+
+export const loginNick = async (identifier, password) => {
+  const value = String(identifier || '').trim();
+  const login = value.includes('@') ? { email: value } : { nickname: value };
+  const data = (await axios.post(API + '/players/login', { ...login, password }, authOptions())).data;
+  return saveAuthReceipt(data);
+};
+
+export const verifyEmail = async (challengeId, code, binding = false) => {
+  const data = (await axios.post(API + '/players/verify-email', { challenge_id: challengeId, code }, authOptions(binding))).data;
+  if (binding) {
+    if (data?.verified !== true) throw new Error('Verification incomplete');
+    return data;
+  }
+  return saveAuthReceipt(data);
+};
+
+export const resendEmailCode = async (challengeId, binding = false) =>
+  (await axios.post(API + '/players/resend-code', { challenge_id: challengeId }, authOptions(binding))).data;
+
+export const bindEmail = async (email, password) =>
+  (await axios.post(API + '/players/email/bind', { email: email.trim(), password }, authOptions(true))).data;
+
+export const requestPasswordReset = async email =>
+  (await axios.post(API + '/players/password/forgot', { email: email.trim() }, authOptions())).data;
+
+export const resetPasswordWithCode = async (challengeId, code, password) =>
+  (await axios.post(API + '/players/password/reset', { challenge_id: challengeId, code, new_password: password }, authOptions())).data;
+
+// Explicit offline practice never creates a server account or saves an email/code.
+export const registerOfflinePractice = async (nick, password) => {
+  const problem = validateNickFormat(nick) || validatePassword(password);
+  if (problem) throw new Error(problem);
+  const key = _userKey(nick);
+  if (key === OFFLINE_ADMIN_NICK) throw new Error('Owner callsign is reserved.');
+  const users = _loadUsers();
+  let user = users[key];
+  if (user) {
+    if (await _hashPassword(password, user.salt) !== user.password_hash) throw new Error('Invalid credentials');
+  } else {
+    const salt = _toHex(crypto.getRandomValues(new Uint8Array(16)));
+    user = { id: _ensurePlayerId(nick), nickname: nick, salt, password_hash: await _hashPassword(password, salt),
+      is_admin: false, coins: 0, owned_items: [], rating: 500, created_at: Date.now() };
+    users[key] = user;
+    _saveUsers(users);
+  }
+  const token = _makeOfflineToken(user.nickname);
+  saveSession(user.nickname, token, false);
+  return { player: _offlinePlayerDoc(user), token };
 };
 
 export const logout = async () => {

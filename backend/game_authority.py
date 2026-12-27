@@ -135,6 +135,9 @@ def public_snapshot(game):
 async def create_game(db, nick, player, payload):
     if not player:
         raise HTTPException(403, "Player not registered")
+    # New abandoned attempts expire quickly; completed proofs remain available for retry.
+    if await db.active_games.count_documents({"owner": nick.lower(), "done": False, "expires_at": {"$gt": now()}}, limit=50) >= 50:
+        raise HTTPException(429, "Too many unfinished games. Finish an existing game or retry later.")
     if payload.mode == "campaign":
         level = payload.level_id
         if not level:
@@ -174,7 +177,7 @@ async def create_game(db, nick, player, payload):
             "rows": rows, "cols": cols, "mine_count": count, "lives": lives, "lives_total": lives,
             "no_flags": payload.no_flags and payload.mode == "custom",
             "mine_positions": [], "revealed": [], "flags": [], "flag_history": [], "started": False, "done": False, "won": False,
-            "created_at": now(), "expires_at": now() + timedelta(days=7), "version": 0}
+            "created_at": now(), "expires_at": now() + timedelta(hours=2), "version": 0}
     await db.active_games.insert_one(game)
     return public_snapshot(game)
 
@@ -241,6 +244,7 @@ async def game_click(db, nick, payload):
             return public_snapshot(game)
         version = game["version"]
         apply_action(game, payload.row, payload.col, payload.action)
+        game["expires_at"] = now() + (timedelta(days=7) if game["done"] else timedelta(hours=2))
         patch = {k: v for k, v in game.items() if k != "_id"}
         patch["version"] = version + 1
         updated = await db.active_games.update_one({"_id": game["_id"], "version": version}, {"$set": patch})
@@ -294,6 +298,11 @@ async def settle_game(db, nick, game_id, *, score_model, entry_model, get_player
     rating = compute_rating(payload.mode, payload.won, payload.time_seconds, payload.lives_remaining)
     if payload.mode == "battle_ranked" and game.get("ranked_metrics"):
         rating = compute_ranked_rating(**game["ranked_metrics"])
+    inactive = game.get("reward_eligible") is False
+    if inactive:
+        coins = 0
+        rating = min(0, rating) if game.get("penalty_eligible") else 0
+        entry.score = 0
     entry.coins_awarded = coins
     # Stable date for repeat receipts after restart.
     end = game.get("finished_at") or game.get("created_at")
@@ -307,6 +316,16 @@ async def settle_game(db, nick, game_id, *, score_model, entry_model, get_player
         if game_id in (player.get("settled_games") or {}):
             receipt = player["settled_games"][game_id]
             break
+        if inactive:
+            next_rating = max(0, int(player.get("rating", 500) if player.get("rating") is not None else 500) + rating)
+            receipt = {"coins_awarded": 0, "rating_delta": next_rating - int(player.get("rating", 500) if player.get("rating") is not None else 500),
+                       "new_unlocked": [], "proof_expires_at": game["expires_at"]}
+            query = {"nickname_lower": nick.lower(), key: {"$exists": False},
+                     "rating": player["rating"] if "rating" in player else {"$exists": False}}
+            result = await db.players.update_one(query, {"$set": {"rating": next_rating, key: receipt}})
+            if result.modified_count:
+                break
+            continue
         player = await ensure_daily(player)
         unlocked, stats = ach_get(player)
         st = dict(stats)
@@ -339,6 +358,10 @@ async def settle_game(db, nick, game_id, *, score_model, entry_model, get_player
         patch = {"coins": next_coins, "rating": next_rating, "achievements_stats": st}
         if mode == "campaign":
             patch["campaign_progress"] = progress
+        if mode == "battle_ranked" and game.get("opponent") and game.get("finished_at"):
+            finished_epoch = int(game["finished_at"].replace(tzinfo=timezone.utc).timestamp())
+            if finished_epoch >= int(player.get("last_opponent_at") or 0):
+                patch.update(last_opponent=game["opponent"], last_opponent_at=finished_epoch)
         for aid in new:
             patch[f"achievements_unlocked.{aid}"] = int(now().timestamp() * 1000)
         receipt = {"coins_awarded": coins, "rating_delta": next_rating - int(player.get("rating", 500) if player.get("rating") is not None else 500),
@@ -352,7 +375,7 @@ async def settle_game(db, nick, game_id, *, score_model, entry_model, get_player
                  "campaignWins": int(won and mode == "campaign"), "safeRevealed": payload.safe_revealed or 0}
         # Serialize rewards, purchases, daily resets and other achievement updates.
         query = {"nickname_lower": nick.lower(), key: {"$exists": False}}
-        for field in ("coins", "rating", "campaign_progress", "achievements_stats", "achievements_unlocked", "daily_window"):
+        for field in ("coins", "rating", "campaign_progress", "achievements_stats", "achievements_unlocked", "daily_window", "last_opponent", "last_opponent_at"):
             query[field] = player[field] if field in player else {"$exists": False}
         mutation = {"$set": patch, "$inc": {f"daily_progress.{k}": v for k,v in daily.items()}}
         stale = {}
@@ -369,7 +392,8 @@ async def settle_game(db, nick, game_id, *, score_model, entry_model, get_player
     else:
         raise HTTPException(409, "Concurrent settlement, please retry")
     # Unique _id; repeated calls repair a missed leaderboard write without awarding again.
-    await db.leaderboard.update_one({"_id": game_id}, {"$setOnInsert": entry.model_dump()}, upsert=True)
+    if not inactive:
+        await db.leaderboard.update_one({"_id": game_id}, {"$setOnInsert": entry.model_dump()}, upsert=True)
     updated = await get_player(nick)
     return {"ok": True, "entry": entry.model_dump(),
             **{k: receipt[k] for k in ("coins_awarded", "rating_delta", "new_unlocked")},
@@ -410,8 +434,9 @@ async def _persist_frozen_duel(db, code, game, winner, mode):
         won = nick == winner
         p.done, p.won = True, won
         safe = p.safe_revealed()
-        result = {"player": nick, "score": score_value(mode, safe, ts, p.lives, won), "time_seconds": ts,
-                  "won": won, "lives_remaining": p.lives, "submitted_at": end.isoformat()}
+        participated = p.started and safe > 0
+        result = {"player": nick, "score": score_value(mode, safe, ts, p.lives, won) if participated else 0, "time_seconds": ts,
+                  "won": won, "lives_remaining": p.lives, "safe_revealed": safe, "submitted_at": end.isoformat()}
         results["host_result" if nick == game.host else "guest_result"] = result
         if nick == "BOT" or nick == getattr(game, "bot_nick", None):
             continue
@@ -430,8 +455,10 @@ async def _persist_frozen_duel(db, code, game, winner, mode):
             evidence["flags_placed"] = len(p.flag_history)
         await db.active_games.update_one({"game_id": gid}, {"$setOnInsert": {"game_id": gid, "owner": nick.lower(),
             "nickname": nick, "done": True, "verified_score": score, "ranked_metrics": metrics, "mode": mode,
-            "achievement_evidence": evidence,
+            "achievement_evidence": evidence, "opponent": other.lower(), "reward_eligible": bool(participated),
+            "penalty_eligible": bool(not won and op.started and op.safe_revealed() > 0),
             "created_at": end, "finished_at": end, "expires_at": end + timedelta(days=7)}}, upsert=True)
-    await db.lobbies.update_one({"code": code}, {"$set": {**results, "status": "finished", "game_ids": ids}})
+    await db.lobbies.update_one({"code": code}, {"$set": {**results, "status": "finished", "game_ids": ids,
+        "expires_at": end + timedelta(days=7)}})
     game.game_ids = ids
     return ids

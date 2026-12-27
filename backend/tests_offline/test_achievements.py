@@ -156,6 +156,8 @@ def test_settlement_uses_server_flag_history_and_disallows_empty_duel_feats(serv
                "status":"playing","config":{"rows":10,"cols":10,"mines":20,"lives":2}}
         await runtime.db.lobbies.insert_one(lobby)
         game=state._LobbyGame(lobby["code"],lobby)
+        game.ensure_player("Other")
+        game.players["Other"].open(0,0)
         ids=await authority.persist_duel(runtime.db,lobby["code"],game,"Other","battle_ranked")
         await rewards._settle_verified_game("Other",ids["Other"])
         other=await dependencies._get_player("Other")

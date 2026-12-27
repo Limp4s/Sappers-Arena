@@ -34,20 +34,21 @@ const BACKEND_URL = (() => {
 const API = `${BACKEND_URL}/api`;
 
 const TERMS_KEY = 'mg_terms_accepted_v1';
-const PRIVACY_KEY = 'mg_privacy_accepted_v1';
+const PRIVACY_KEY = 'mg_privacy_accepted_v2';
 const PRIVACY_TEXT = `Privacy Policy
 Last updated: ${new Date().toISOString().slice(0, 10)}
 
 This Privacy Policy explains how Sappers Arena ("we", "our", "the game") collects and uses information when you use the game.
 
 1) Information we collect
-- Account data: nickname and session/authentication data (if you log in).
+- Account data: nickname and session/authentication data (if you log in). A verified email address is required for new registrations when email verification is enabled, and existing accounts may link one.
 - Gameplay data: results, scores, progress, and settings.
 - Technical data: IP address, device/browser information, and diagnostic data used for security and bug fixing.
 - Storage: we may use local storage/cookies to keep you logged in and remember your preferences.
 
 2) How we use information
 - To provide and improve the game and store progress.
+- To verify new accounts, support sign-in by verified email and recover account passwords. We use one-time email confirmation and password-reset codes.
 - To maintain leaderboards and competitive features.
 - To prevent abuse and ensure security.
 
@@ -60,6 +61,7 @@ Where applicable, we process data based on:
 4) Data sharing
 We do not sell your personal data.
 We may share limited data with service providers (hosting/infrastructure) only as needed to operate the game.
+When email verification or password recovery is enabled, Brevo processes the recipient email address and email message to deliver confirmation and reset codes. Email addresses are not displayed in public player profiles or leaderboards.
 
 5) International transfers
 Our service providers may process data outside your country. Where required, we use appropriate safeguards.
@@ -79,7 +81,7 @@ Support: limp976@gmail.com`;
 
 function Home() {
   const [termsAccepted, setTermsAccepted] = useState(() => {
-    try { return localStorage.getItem(TERMS_KEY) === '1'; } catch { return false; }
+    try { return localStorage.getItem(TERMS_KEY) === '1' && localStorage.getItem(PRIVACY_KEY) === '1'; } catch { return false; }
   });
   const [onboarding, setOnboarding] = useState(null);
   const launchedRef = useRef(null);

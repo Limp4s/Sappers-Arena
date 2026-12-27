@@ -230,6 +230,8 @@ class _PlayerGame:
         if (r, c) in self.flags:
             self.flags.remove((r, c))
         else:
+            if len(self.flags) >= self.mines_count:
+                return {"ok": False, "reason": "flag_limit"}
             self.flags.add((r, c))
             self.flag_history.add((r, c))
         return {
@@ -273,6 +275,7 @@ class _LobbyGame:
         self.started_at_epoch = _parse_iso_to_epoch_seconds(self.started_at) or int(datetime.now(timezone.utc).timestamp())
         self.finished = False
         self.rematch_votes: set = set()
+        self.rematch_pending = False
         self.players: Dict[str, _PlayerGame] = {}
         self.themes: Dict[str, dict] = {}
 

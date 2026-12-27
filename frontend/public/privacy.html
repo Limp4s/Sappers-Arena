@@ -276,17 +276,17 @@
           <div class="logo">SA</div>
           <div class="titleblock">
             <p class="title">Sappers Arena</p>
-            <p class="subtitle">Политика конфиденциальности и вход</p>
+            <p class="subtitle">Политика конфиденциальности</p>
           </div>
         </div>
-        <div class="pill" id="statePill">Требуется принятие политики</div>
+        <div class="pill" id="statePill">Информация</div>
       </div>
 
       <div class="content">
         <!-- POLICY VIEW -->
         <section id="policyView">
           <h1>Политика конфиденциальности</h1>
-          <div class="date">Дата обновления: 26 апреля 2026 г.</div>
+          <div class="date">Дата обновления: 27 декабря 2026 г.</div>
 
           <p>
             Настоящая Политика конфиденциальности описывает, как сервис <strong>Sappers Arena</strong>
@@ -301,6 +301,7 @@
           <ul>
             <li>Никнейм (имя пользователя)</li>
             <li>Данные авторизации и сессии</li>
+            <li>Адрес электронной почты, если он необходим для новой регистрации или привязан к существующему аккаунту. Почта не отображается в публичном профиле.</li>
             <li>Идентификаторы аккаунта (если применимо)</li>
           </ul>
 
@@ -330,6 +331,7 @@
           <h2>2. Как мы используем данные</h2>
           <ul>
             <li>Предоставление доступа к Игре</li>
+            <li>Подтверждение электронной почты и восстановление доступа по одноразовому коду</li>
             <li>Сохранение прогресса</li>
             <li>Работа таблиц лидеров</li>
             <li>Улучшение функциональности</li>
@@ -346,7 +348,7 @@
 
           <h2>4. Передача данных третьим лицам</h2>
           <p>
-            Мы не продаём данные. Передача возможна только техническим поставщикам (хостинг, серверы).
+            Мы не продаём данные. Передача возможна техническим поставщикам (хостинг, серверы). Для отправки запрошенных кодов подтверждения и восстановления пароля используется Brevo: сервис получает адрес получателя и содержание служебного письма. Почта не используется игрой для рекламных рассылок.
           </p>
 
           <h2>5. Международная передача данных</h2>
@@ -390,133 +392,17 @@
           </div>
 
           <div class="notice">
-            Чтобы продолжить, нажмите «Принять и продолжить».
+            Принятие политики и вход выполняются в самом приложении.
           </div>
         </section>
 
-        <!-- LOGIN VIEW -->
-        <section id="loginView" class="hidden">
-          <h1>Вход</h1>
-          <div class="date">Вы приняли Политику конфиденциальности. Переходим в игру…</div>
-
-          <div class="two">
-            <div class="panel">
-              <h3>Войти в аккаунт</h3>
-
-              <div class="field">
-                <div class="label">Никнейм</div>
-                <input id="nick" type="text" placeholder="Введите никнейм" autocomplete="nickname" />
-              </div>
-
-              <div class="field">
-                <div class="label">Пароль (если используется)</div>
-                <input id="pass" type="password" placeholder="Введите пароль" autocomplete="current-password" />
-              </div>
-
-              <div class="login-actions">
-                <button class="btn" id="registerBtn" type="button">Зарегистрироваться</button>
-                <button class="btn primary" id="loginBtn" type="button">Войти</button>
-              </div>
-
-              <p class="small" id="loginHint">
-                Сейчас вы будете перенаправлены на страницу входа в самом приложении.
-              </p>
-            </div>
-
-            <div class="panel">
-              <h3>Что дальше</h3>
-              <p class="muted">
-                После интеграции ты сможешь:
-              </p>
-              <ul class="muted">
-                <li>делать редирект на приложение</li>
-                <li>отправлять логин/регистрацию на сервер</li>
-                <li>показывать эту страницу только до первого принятия</li>
-              </ul>
-              <div class="divider"></div>
-              <button class="btn ghost" id="resetBtn" type="button">Сбросить принятие политики</button>
-            </div>
-          </div>
-        </section>
       </div>
-
       <div class="footer">
-        <div class="muted" id="footerText">Чтобы продолжить, нужно принять политику</div>
-        <div class="actions" id="policyActions">
-          <button class="btn primary" id="acceptBtn" type="button">Принять и продолжить</button>
-        </div>
+        <div class="muted">Sappers Arena</div>
+        <div class="actions"><a class="btn primary" href="./index.html#/">Вернуться в игру</a></div>
       </div>
     </div>
   </div>
 
-  <script>
-    const PRIVACY_KEY = 'sa_privacy_accepted_v1';
-
-    const policyView = document.getElementById('policyView');
-    const loginView = document.getElementById('loginView');
-    const acceptBtn = document.getElementById('acceptBtn');
-    const resetBtn = document.getElementById('resetBtn');
-
-    const statePill = document.getElementById('statePill');
-    const footerText = document.getElementById('footerText');
-    const policyActions = document.getElementById('policyActions');
-
-    const loginBtn = document.getElementById('loginBtn');
-    const registerBtn = document.getElementById('registerBtn');
-
-    function redirectToApp() {
-      // React app uses HashRouter, so we redirect to index.html#/
-      // Using a relative URL keeps it working locally and in static hosting.
-      window.location.href = './index.html#/';
-    }
-
-    function showLogin() {
-      policyView.classList.add('hidden');
-      loginView.classList.remove('hidden');
-
-      statePill.textContent = 'Политика принята';
-      footerText.textContent = 'Перенаправляем в игру…';
-      policyActions.classList.add('hidden');
-
-      setTimeout(() => redirectToApp(), 300);
-    }
-
-    function showPolicy() {
-      loginView.classList.add('hidden');
-      policyView.classList.remove('hidden');
-
-      statePill.textContent = 'Требуется принятие политики';
-      footerText.textContent = 'Чтобы продолжить, нужно принять политику';
-      policyActions.classList.remove('hidden');
-    }
-
-    function isAccepted() {
-      return localStorage.getItem(PRIVACY_KEY) === '1';
-    }
-
-    function acceptPolicy() {
-      localStorage.setItem(PRIVACY_KEY, '1');
-      showLogin();
-    }
-
-    function resetAcceptance() {
-      localStorage.removeItem(PRIVACY_KEY);
-      showPolicy();
-    }
-
-    acceptBtn.addEventListener('click', acceptPolicy);
-    resetBtn.addEventListener('click', resetAcceptance);
-
-    loginBtn.addEventListener('click', () => {
-      redirectToApp();
-    });
-
-    registerBtn.addEventListener('click', () => {
-      redirectToApp();
-    });
-
-    if (isAccepted()) redirectToApp();
-    else showPolicy();
-  </script>
 </body>
 </html>

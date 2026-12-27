@@ -31,7 +31,7 @@ async def bootstrap_root(db, password: str, *, rotate: bool = False):
     if existing is not None:
         if not rotate:
             raise AdminCliError("Root already exists; explicitly pass --rotate.")
-        result = await db.players.update_one({"_id": existing["_id"]}, {"$set": {"password_hash": hash_password(password), "is_admin": True}})
+        result = await db.players.update_one({"_id": existing["_id"]}, {"$set": {"password_hash": hash_password(password), "is_admin": True}, "$inc": {"auth_version": 1}})
         if result.matched_count != 1:
             raise AdminCliError("Root account changed concurrently.")
         await db.sessions.delete_many({"nickname": existing["nickname"]})

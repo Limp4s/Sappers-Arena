@@ -15,7 +15,7 @@ jest.mock('../../lib/player', () => ({
   fetchPlayer: jest.fn(), sendFriendRequest: jest.fn(), removeFriend: jest.fn(),
   purchaseItem: jest.fn(), emitNewUnlocked: jest.fn(), isOfflineMode: () => false
 }));
-jest.mock('../../lib/i18n', () => ({ t: key => key, useLang: () => {} }));
+jest.mock('../../lib/i18n', () => ({ t: key => key, useLang: () => {}, getLang: () => 'en' }));
 
 const defs = { achievements: [
   { id: 'games_10', target: 10, title: 'Ten' },

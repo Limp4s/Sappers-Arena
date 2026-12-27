@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Package, Bomb, Sparkles, Palette, X, Check, Lock, Flag } from 'lucide-react';
 import { MINE_ICONS, CELL_THEMES, FX_EFFECTS, FLAG_SKINS, loadEquipped, saveEquipped, normalizeEquipped } from '../../lib/shop';
-import { SkinPreview } from '../ui/SkinVisuals';
+import { SkinPreview, RarityBadge } from '../ui/SkinVisuals';
 import { t, useLang } from '../../lib/i18n';
 
 const TABS = [
@@ -69,10 +69,11 @@ export default function InventoryModal({ player, onClose }) {
               const isEquipped = equipped[active.slot] === id;
               return (
                 <div key={id}
-                  className={`skin-shop-card rounded-xl p-3 border ${isEquipped ? 'border-[#00FF9D]/60 shadow-[0_0_18px_rgba(0,255,157,0.25)]' : 'border-white/10'} ${!isOwned ? 'opacity-50' : ''}`}
+                  className={`skin-shop-card rounded-xl p-3 border ${isEquipped ? 'border-[#00FF9D]/60 shadow-[0_0_18px_rgba(0,255,157,0.25)]' : 'border-white/10'}`}
                   data-testid={`inv-item-${id}`}
                 >
                   {renderPreview(id)}
+                  <div className="flex justify-center mt-2"><RarityBadge id={id} /></div>
                   <div className="text-[11px] text-center font-display font-bold text-slate-200 mt-1 truncate">{displayName(id, def.name)}</div>
                   {isOwned ? (
                     <button onClick={() => handleEquip(active.slot, id)}

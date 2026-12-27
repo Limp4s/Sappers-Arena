@@ -1,14 +1,14 @@
 import React from 'react';
 import { Bomb, Flag, Heart, Timer, Trophy, Zap, RefreshCw, Skull, Coins, Infinity as InfinityIcon } from 'lucide-react';
-import { SkinFlag } from '../ui/SkinVisuals';
-import { getAccent, getSkinGradient } from '../../lib/shop';
+import { SkinFlag, SkinMine } from '../ui/SkinVisuals';
+import { getTileStyle } from '../../lib/skinArt';
 import { t, useLang } from '../../lib/i18n';
 
 export const Cell = React.memo(function Cell({
   cell, r, c, onReveal, onFlag, disabled, revealDelay = 0,
-  mineIcon: MineIcon = Bomb,
+  mineSkin = 'mine_default',
   cellTheme,
-  flagColor = '#FFD700',
+  flagColor = '#FFD700', flagSkin = 'flag_default',
   flagMode = false, onChord, flagDisabled = false,
 }) {
   const touchRef = React.useRef({ timer: null, triggered: false, skipClick: false });
@@ -76,14 +76,11 @@ export const Cell = React.memo(function Cell({
   let className = 'cell';
   let content = null;
   const numColor = cellTheme?.number?.[cell.adjacent] || '#00E5FF';
-  const accent = cellTheme?.accent || '#00E5FF';
-  const accentColor = getAccent(accent);
-  const gradient = getSkinGradient(accent);
 
   if (cell.revealed) {
     if (cell.mine) {
       className += cell.exploded ? ' cell-mine-hit' : ' cell-mine';
-      content = <MineIcon size={14} strokeWidth={2.5} className="text-white" />;
+      content = <SkinMine id={mineSkin} size={19} />;
     } else {
       className += ' cell-revealed cell-pop';
       if (cell.adjacent > 0) {
@@ -98,16 +95,13 @@ export const Cell = React.memo(function Cell({
     }
   } else if (cell.flagged) {
     className += ' cell-flag';
-    content = <SkinFlag color={flagColor} />;
+    content = <SkinFlag id={flagSkin} color={flagColor} size={19} />;
   } else {
     className += ' cell-hidden';
   }
 
-  // Keep the flag and mine status legible; only the regular cells use premium gradients.
-  if (gradient && !(cell.revealed && cell.mine) && !cell.flagged) className += ' cell-premium';
   const themedStyle = {
-    '--skin-accent': accentColor,
-    '--skin-gradient': gradient || accentColor,
+    ...getTileStyle(cellTheme),
     '--flag-accent': flagColor === 'rainbow' ? '#00E5FF' : flagColor,
   };
 

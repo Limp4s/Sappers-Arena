@@ -82,7 +82,7 @@ async def admin_list_players(limit: int = Query(default=200, ge=1, le=2000), nic
     await _require_admin(nick)
     cursor = runtime.db.players.find(
         {},
-        {"_id": 0, "password_hash": 0},
+        {"_id": 0, "nickname": 1, "nickname_lower": 1, "player_num": 1, "player_uuid": 1, "is_admin": 1},
     ).sort("player_num", 1).limit(limit)
     players = await cursor.to_list(length=limit)
     out = []
@@ -274,7 +274,7 @@ async def admin_reset_password(payload: AdminResetPasswordRequest, nick: str = D
     # Update in database
     await runtime.db.players.update_one(
         {"nickname_lower": target["nickname_lower"]},
-        {"$set": {"password_hash": new_hash}}
+        {"$set": {"password_hash": new_hash}, "$inc": {"auth_version": 1}}
     )
 
     # Invalidate all sessions for this player so they must re-login with new password

@@ -1,6 +1,7 @@
 import React from 'react';
 import { KeyRound, Package, Volume2, LogOut } from 'lucide-react';
 import { getSfxVolume, setSfxVolume, sfx } from '../../lib/sounds';
+import EmailSettings from './EmailSettings';
 import { LANGUAGES, setLang, t, useLang } from '../../lib/i18n';
 
 export default function SettingsSection({ 
@@ -59,6 +60,8 @@ export default function SettingsSection({
           data-testid="sfx-volume-slider"
         />
       </div>
+
+      <EmailSettings key={player?.nick || ''} player={player} />
 
       <button onClick={() => setShowInventory(true)} className="neon-btn w-full flex items-center justify-center gap-2 py-3" data-testid="open-inventory-btn">
         <Package size={14} /> {t('profile.inventory')}

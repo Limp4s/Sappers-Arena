@@ -25,6 +25,9 @@ def server(monkeypatch):
     monkeypatch.setenv("DB_NAME", "sappers_offline_test")
     monkeypatch.setenv("COOKIE_SECURE", "false")
     monkeypatch.delenv("SAPPERS_ENV_FILE", raising=False)
+    for key in ("BREVO_API_KEY", "BREVO_SENDER_EMAIL", "EMAIL_CODE_SECRET"):
+        monkeypatch.delenv(key, raising=False)
+    runtime.limiter.reset()
     with patch("motor.motor_asyncio.AsyncIOMotorClient", return_value=AsyncMongoMockClient()):
         mod = importlib.import_module("backend.server")
     monkeypatch.setattr(runtime, "db", AsyncMongoMockClient()["sappers_offline_test"])
@@ -262,3 +265,12 @@ def test_admin_db_check_with_disposable_db(server):
         assert result["db_size"] == "unknown"
         assert result["collection_stats"]["players"] == 1
     run(perform())
+
+
+def test_private_api_responses_are_not_cached(server):
+    with TestClient(server.app) as client:
+        response = client.get("/api/health")
+        assert response.status_code == 200
+        assert response.headers["Cache-Control"] == "no-store"
+        assert response.headers["X-Content-Type-Options"] == "nosniff"
+        assert response.headers["Referrer-Policy"] == "no-referrer"

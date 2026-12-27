@@ -599,7 +599,7 @@ export default function OnlineDuelGame({ config, onCoinsEarned }) {
               <div style={gridStyle}>
                 {myBoard.map((row, r) => row.map((cell, c) => (
                   <Cell key={`m-${r}-${c}`} cell={cell} r={r} c={c} onReveal={revealCell} onFlag={flagCell} onChord={chordCell} flagDisabled={flagsDisabled}
-                    disabled={status === 'won' || status === 'lost'} revealDelay={0} mineIcon={mineDef.icon} cellTheme={cellTheme} flagColor={flagDef.color} flagMode={flagMode} />
+                    disabled={status === 'won' || status === 'lost'} revealDelay={0} mineSkin={mineDef.id} cellTheme={cellTheme} flagColor={flagDef.color} flagSkin={flagDef.id} flagMode={flagMode} />
                 )))}
               </div>
             </div>
@@ -618,7 +618,7 @@ export default function OnlineDuelGame({ config, onCoinsEarned }) {
               <div style={gridStyle}>
                 {oppBoard.map((row, r) => row.map((cell, c) => (
                   <Cell key={`o-${r}-${c}`} cell={cell} r={r} c={c} onReveal={() => {}} onFlag={() => {}}
-                    disabled={true} revealDelay={0} mineIcon={oppMineDef.icon} cellTheme={oppCellTheme} flagColor={oppFlagDef.color} />
+                    disabled={true} revealDelay={0} mineSkin={oppMineDef.id} cellTheme={oppCellTheme} flagColor={oppFlagDef.color} flagSkin={oppFlagDef.id} />
                 )))}
               </div>
             </div>

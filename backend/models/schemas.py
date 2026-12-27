@@ -68,11 +68,34 @@ class GameClickRequest(BaseModel):
 class RegisterRequest(BaseModel):
     nickname: str = Field(..., min_length=3, max_length=20)
     password: str = Field(..., min_length=8, max_length=100)
+    email: Optional[str] = Field(default=None, max_length=254)
 
 
 class LoginRequest(BaseModel):
-    nickname: str = Field(..., min_length=3, max_length=20)
+    nickname: Optional[str] = Field(default=None, max_length=254)
+    email: Optional[str] = Field(default=None, max_length=254)
     password: str = Field(..., min_length=1, max_length=100)
+
+
+class EmailChallengeRequest(BaseModel):
+    challenge_id: str = Field(..., min_length=20, max_length=100)
+
+
+class VerifyEmailRequest(EmailChallengeRequest):
+    code: str = Field(..., pattern=r"^[0-9]{6}$")
+
+
+class BindEmailRequest(BaseModel):
+    email: str = Field(..., max_length=254)
+    password: str = Field(..., min_length=1, max_length=100)
+
+
+class ForgotPasswordRequest(BaseModel):
+    email: str = Field(..., max_length=254)
+
+
+class ResetPasswordRequest(VerifyEmailRequest):
+    new_password: str = Field(..., min_length=8, max_length=100)
 
 
 class ChangePasswordRequest(BaseModel):

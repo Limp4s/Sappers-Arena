@@ -1,13 +1,14 @@
 """Account, session and player-profile endpoints."""
 import uuid
-from backend.core.auth import hash_password as _hash_password, validate_password as _validate_password, verify_password as _verify_password, password_needs_upgrade
-from backend.core.dependencies import ROOT_ADMIN_NICK_LOWER, _create_session, _ensure_player_ids, _get_player, _is_admin_nick, _next_player_num, _public_player, _sanitize_player, _validate_nick, require_session
-from backend.models.schemas import ChangePasswordRequest, LoginRequest, RegisterRequest
+from backend.core.auth import authenticate_session, credential_version, credential_selector, hash_password as _hash_password, validate_password as _validate_password, verify_password as _verify_password, password_needs_upgrade
+from backend.core.dependencies import ROOT_ADMIN_NICK_LOWER, _create_session, _ensure_player_ids, _get_player, _is_admin_nick, _next_player_num, _public_player, _private_player, _sanitize_player, _validate_nick, require_session
+from backend.models.schemas import (ChangePasswordRequest, LoginRequest, RegisterRequest, EmailChallengeRequest, VerifyEmailRequest, BindEmailRequest, ForgotPasswordRequest, ResetPasswordRequest)
+from backend.services import email_auth
 from backend.services.catalogs import STARTER_COINS
 from backend.services.progression import _league_for_rating
 from backend.services.rewards import _ach_recheck_and_persist
 from datetime import datetime, timezone
-from fastapi import APIRouter, Cookie, Depends, Path as FPath, HTTPException, Header, Query, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Cookie, Depends, Path as FPath, HTTPException, Header, Query, Request, Response
 from pymongo.errors import DuplicateKeyError
 from typing import Optional
 from backend.core import runtime
@@ -31,21 +32,24 @@ async def check_nickname(nickname: str = Query(..., min_length=1, max_length=30)
     }
 
 
-@router.post("/players/register")
-@runtime.limiter.limit("5/minute")
-async def register_player(request: Request, payload: RegisterRequest, response: Response):
-    nick = _validate_nick(payload.nickname)
-    _validate_password(payload.password)
-    if _is_admin_nick(nick) or (nick or "").lower() == ROOT_ADMIN_NICK_LOWER:
-        raise HTTPException(status_code=403, detail="This nickname is reserved.")
-    if await _get_player(nick):
-        raise HTTPException(status_code=409, detail=f"Nickname '{nick}' is already taken.")
+@router.get("/auth/config")
+async def auth_config():
+    config = email_auth.settings()
+    return {"email_enabled": config.enabled, "email_required": config.required}
+
+
+async def _new_player(nick, password_hash, email=None):
+    try:
+        await runtime.db.players.create_index("nickname_lower", unique=True)
+    except Exception:
+        raise HTTPException(503, "Account registration temporarily unavailable.") from None
     doc = {
         "player_uuid": str(uuid.uuid4()),
         "player_num": await _next_player_num(),
         "nickname": nick,
         "nickname_lower": nick.lower(),
-        "password_hash": _hash_password(payload.password),
+        "password_hash": password_hash,
+        "auth_version": 0,
         "is_admin": False,
         "coins": STARTER_COINS,
         "owned_items": [],
@@ -53,32 +57,180 @@ async def register_player(request: Request, payload: RegisterRequest, response: 
         "created_at": datetime.now(timezone.utc).isoformat(),
         "onboarding_done": False,
     }
+    if email:
+        doc.update(email_normalized=email, email_verified=True, email_verified_at=datetime.now(timezone.utc))
     try:
         await runtime.db.players.insert_one(doc)
     except DuplicateKeyError:
-        raise HTTPException(status_code=409, detail="Nickname already taken.")
-    token = await _create_session(nick, response)
-    return {"player": _sanitize_player(doc), "token": token}
+        raise HTTPException(409, "Account details unavailable.") from None
+    return doc
+
+
+def _check_reserved(nick):
+    if _is_admin_nick(nick) or nick.lower() == ROOT_ADMIN_NICK_LOWER:
+        raise HTTPException(403, "This nickname is reserved.")
+
+
+@router.post("/players/register")
+@runtime.limiter.limit("5/minute;20/hour")
+async def register_player(request: Request, payload: RegisterRequest, response: Response, background_tasks: BackgroundTasks):
+    nick = _validate_nick(payload.nickname)
+    _validate_password(payload.password)
+    _check_reserved(nick)
+    if await _get_player(nick):
+        raise HTTPException(409, "Nickname already taken.")
+    config = email_auth.settings()
+    if config.required:
+        config = email_auth.require_enabled()
+        email = email_auth.normalize_email(payload.email)
+        await email_auth.ensure_email_index(runtime.db)
+        taken = bool(await runtime.db.players.find_one({"email_normalized": email, "email_verified": True}, {"_id": 1}))
+        pending_hash = _hash_password(payload.password)
+        challenge_id = await email_auth.issue_challenge(runtime.db, config, purpose="register", email=email,
+            fields={"nickname": nick, "password_hash": pending_hash} if not taken else {},
+            decoy=taken, background_tasks=background_tasks)
+        return {"verification_required": True, "challenge_id": challenge_id}
+    if payload.email:
+        raise HTTPException(503, "Email service is not configured.")
+    doc = await _new_player(nick, _hash_password(payload.password))
+    token = await _create_session(nick, response, version=0, player_uuid=doc["player_uuid"])
+    return {"player": _private_player(doc), "token": token}
 
 
 @router.post("/players/login")
 @runtime.limiter.limit("10/minute")
 async def login_player(request: Request, payload: LoginRequest, response: Response):
-    player = await _get_player(payload.nickname)
+    identity = (payload.email or payload.nickname or "").strip()
+    if payload.email or "@" in identity:
+        try:
+            email = email_auth.normalize_email(identity)
+        except HTTPException:
+            raise HTTPException(401, "Invalid credentials.") from None
+        matches = await runtime.db.players.find({"email_normalized": email, "email_verified": True}, {"_id": 0}).limit(2).to_list(length=2)
+        player = matches[0] if len(matches) == 1 else None
+    else:
+        player = await _get_player(identity)
     if not player:
-        raise HTTPException(status_code=401, detail="Invalid credentials.")
+        raise HTTPException(401, "Invalid credentials.")
     stored = player.get("password_hash")
     if not _verify_password(payload.password, stored):
-        raise HTTPException(status_code=401, detail="Invalid credentials.")
+        raise HTTPException(401, "Invalid credentials.")
+    version = credential_version(player)
+    previous_uuid = player.get("player_uuid")
     player = await _ensure_player_ids(player)
+    if (not player or credential_version(player) != version or player.get("password_hash") != stored
+            or (previous_uuid and player.get("player_uuid") != previous_uuid)):
+        raise HTTPException(401, "Invalid credentials.")
     if password_needs_upgrade(stored):
         new_hash = _hash_password(payload.password)
         await runtime.db.players.update_one(
-            {"nickname_lower": player["nickname_lower"], "password_hash": stored},
+            {"nickname_lower": player["nickname_lower"], "password_hash": stored, **credential_selector(version)},
             {"$set": {"password_hash": new_hash}}
         )
-    token = await _create_session(player["nickname"], response)
-    return {"player": _sanitize_player(player), "token": token}
+    token = await _create_session(player["nickname"], response, version=version, player_uuid=player["player_uuid"])
+    return {"player": _private_player(player), "token": token}
+
+
+@router.post("/players/email/bind")
+@runtime.limiter.limit("5/minute;20/hour")
+async def bind_email(request: Request, payload: BindEmailRequest, background_tasks: BackgroundTasks, nick: str = Depends(require_session)):
+    config = email_auth.require_enabled()
+    email = email_auth.normalize_email(payload.email)
+    player = await _get_player(nick)
+    if not player or not _verify_password(payload.password, player.get("password_hash")):
+        raise HTTPException(401, "Invalid credentials.")
+    if player.get("email_verified") is True:
+        raise HTTPException(409, "Email is already verified.")
+    await email_auth.ensure_email_index(runtime.db)
+    taken = bool(await runtime.db.players.find_one({"email_normalized": email, "email_verified": True}, {"_id": 1}))
+    version = credential_version(player)
+    player = await _ensure_player_ids(player)
+    if not player or credential_version(player) != version:
+        raise HTTPException(401, "Account credentials changed.")
+    challenge_id = await email_auth.issue_challenge(runtime.db, config, purpose="bind", email=email,
+        fields={"nickname": player["nickname"], "player_uuid": player["player_uuid"],
+                "auth_version": version}, decoy=taken, background_tasks=background_tasks)
+    return {"verification_required": True, "challenge_id": challenge_id}
+
+
+@router.post("/players/verify-email")
+@runtime.limiter.limit("15/minute")
+async def verify_email(request: Request, payload: VerifyEmailRequest, response: Response,
+    x_session_token: Optional[str] = Header(default=None, alias="X-Session-Token"),
+    session_token: Optional[str] = Cookie(default=None, alias="session_token")):
+    config = email_auth.require_enabled()
+    await email_auth.ensure_email_index(runtime.db)
+    db = runtime.db
+    # Binding changes an existing account; require its authenticated session
+    # again when validating the code. Registration needs no prior session.
+    pending = await db.email_challenges.find_one({"_id": payload.challenge_id}, {"purpose": 1, "target.nickname": 1})
+    if pending and pending.get("purpose") == "bind":
+        member = await authenticate_session(db, x_session_token or session_token)
+        if not member or member.lower() != str((pending.get("target") or {}).get("nickname", "")).lower():
+            raise HTTPException(401, "Account authentication required.")
+    challenge = await email_auth.consume_challenge(db, config, payload.challenge_id, payload.code, ["register", "bind"])
+    target = challenge["target"]
+    email = challenge["email_normalized"]
+    if challenge["purpose"] == "register":
+        nick = _validate_nick(target["nickname"])
+        _check_reserved(nick)
+        doc = await _new_player(nick, target["password_hash"], email)
+        token = await _create_session(nick, response, version=0, player_uuid=doc["player_uuid"])
+        return {"player": _private_player(doc), "token": token, "verified": True}
+    try:
+        result = await db.players.update_one(
+            {"player_uuid": target["player_uuid"], "nickname_lower": target["nickname"].lower(),
+             "email_verified": {"$ne": True}, **credential_selector(target["auth_version"])},
+            {"$set": {"email_normalized": email, "email_verified": True, "email_verified_at": datetime.now(timezone.utc)}})
+    except DuplicateKeyError:
+        raise HTTPException(409, "Account details unavailable.") from None
+    if not result.matched_count:
+        raise HTTPException(409, "Account changed. Start email verification again.")
+    return {"player": _private_player(await _get_player(target["nickname"])), "verified": True}
+
+
+@router.post("/players/resend-code")
+@runtime.limiter.limit("5/minute;20/hour")
+async def resend_code(request: Request, payload: EmailChallengeRequest):
+    config = email_auth.require_enabled()
+    await email_auth.resend_challenge(runtime.db, config, payload.challenge_id)
+    return {"ok": True}
+
+
+@router.post("/players/password/forgot")
+@runtime.limiter.limit("5/minute;20/hour")
+async def forgot_password(request: Request, payload: ForgotPasswordRequest, background_tasks: BackgroundTasks):
+    config = email_auth.require_enabled()
+    email = email_auth.normalize_email(payload.email)
+    db = runtime.db
+    await email_auth.ensure_email_index(db)
+    player = await db.players.find_one({"email_normalized": email, "email_verified": True}, {"_id": 0})
+    if player:
+        player = await _ensure_player_ids(player)
+    target = ({"nickname": player["nickname"], "player_uuid": player["player_uuid"],
+               "auth_version": credential_version(player)} if player else {})
+    challenge_id = await email_auth.issue_challenge(db, config, purpose="reset", email=email,
+        fields=target, decoy=not bool(player), generic=True, background_tasks=background_tasks)
+    return {"ok": True, "challenge_id": challenge_id}
+
+
+@router.post("/players/password/reset")
+@runtime.limiter.limit("15/minute")
+async def reset_password(request: Request, payload: ResetPasswordRequest):
+    config = email_auth.require_enabled()
+    _validate_password(payload.new_password)
+    db = runtime.db
+    challenge = await email_auth.consume_challenge(db, config, payload.challenge_id, payload.code, ["reset"])
+    target = challenge["target"]
+    result = await db.players.update_one(
+        {"player_uuid": target["player_uuid"], "nickname_lower": target["nickname"].lower(),
+         "email_normalized": challenge["email_normalized"], "email_verified": True,
+         **credential_selector(target["auth_version"])},
+        {"$set": {"password_hash": _hash_password(payload.new_password)}, "$inc": {"auth_version": 1}})
+    if not result.matched_count:
+        raise HTTPException(400, "Invalid or expired confirmation code.")
+    await db.sessions.delete_many({"nickname": target["nickname"]})
+    return {"ok": True}
 
 
 @router.post("/players/logout")
@@ -113,13 +265,16 @@ async def change_password(payload: ChangePasswordRequest, nick: str = Depends(re
     if not _verify_password(payload.old_password, player.get("password_hash", "")):
         raise HTTPException(status_code=401, detail="Old password incorrect.")
     _validate_password(payload.new_password)
-    await runtime.db.players.update_one(
-        {"nickname_lower": player["nickname_lower"]},
-        {"$set": {"password_hash": _hash_password(payload.new_password)}},
+    version = credential_version(player)
+    result = await runtime.db.players.update_one(
+        {"nickname_lower": player["nickname_lower"], "password_hash": player.get("password_hash"),
+         **credential_selector(version)},
+        {"$set": {"password_hash": _hash_password(payload.new_password)}, "$inc": {"auth_version": 1}},
     )
-    # Invalidate other sessions
+    if not result.matched_count:
+        raise HTTPException(409, "Account changed. Please sign in again.")
     await runtime.db.sessions.delete_many({"nickname": nick})
-    new_token = await _create_session(nick, response)
+    new_token = await _create_session(nick, response, version=version + 1, player_uuid=player.get("player_uuid"))
     return {"ok": True, "token": new_token}
 
 
@@ -128,7 +283,7 @@ async def me(nick: str = Depends(require_session)):
     await _ach_recheck_and_persist(nick)
     player = await _get_player(nick)
     player = await _ensure_player_ids(player)
-    out = _sanitize_player(player)
+    out = _private_player(player)
     try:
         rating = max(0, int(out.get("rating", 500) if out.get("rating") is not None else 500))
         place = (await runtime.db.players.count_documents({"rating": {"$gt": rating}})) + 1

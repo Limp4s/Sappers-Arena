@@ -102,3 +102,6 @@ frontend/release/**
 
 !backend/.env.example
 !frontend/.env.example
+
+# Local pytest cache
+.pytest_cache/

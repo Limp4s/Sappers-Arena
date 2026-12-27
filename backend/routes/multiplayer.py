@@ -1,14 +1,20 @@
 """Lobby, matchmaking and WebSocket API endpoints."""
 import asyncio
+import json
 import secrets
-from backend.core.dependencies import _nick_from_token, _parse_iso_to_epoch_seconds, require_session
+from time import monotonic
+from collections import deque
+from weakref import WeakKeyDictionary
+from backend.core.dependencies import _get_player, _nick_from_token, _parse_iso_to_epoch_seconds, require_session
 from backend.models.schemas import LobbyCreateRequest
-from backend.multiplayer.service import _bot_autofill_after_timeout, _ensure_lobby_playing, _finish_duel, _gen_code, _player_rating_and_last_opponent, _sanitize_lobby, _start_bot_if_needed
+from backend.multiplayer.service import _bot_autofill_after_timeout, _ensure_lobby_playing, _finish_duel, _gen_code, _player_rating_and_last_opponent, _sanitize_lobby, _start_bot_if_needed, ranked_repeat_blocked, prune_finished_games
 from backend.multiplayer.state import ACTIVE_GAMES, WS_HUB, _LobbyGame, _duel_time_limit_seconds, _freeze_duel, _norm_lobby_code, _serialize_cells
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
 from typing import Any, Dict, List
 from backend.core import runtime
+from backend.services.catalogs import SHOP_CATALOG
+from pymongo.errors import DuplicateKeyError
 import logging
 
 
@@ -17,16 +23,68 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
+WS_MAX_MESSAGE = 4096
+WS_ACTIONS_PER_SECOND = 30
+MAX_ACTIVE_LOBBIES = 3
+_ALLOC_LOCKS = WeakKeyDictionary()
+
+def _allocation_lock():
+    loop = asyncio.get_running_loop()
+    return _ALLOC_LOCKS.setdefault(loop, asyncio.Lock())
+
+def _ranked_config(payload):
+    if payload.mode in ("battle_simple", "battle_ranked"):
+        return payload.model_copy(update={"public": True, "rows": 10, "cols": 10, "mines": 20,
+            "lives": 2 if payload.mode == "battle_ranked" else 3, "narc": False, "random_mode": False, "no_flags": False})
+    return payload.model_copy(update={"public": False})
+
+async def _check_lobby_capacity(nick):
+    cutoff = datetime.now(timezone.utc)
+    active = await runtime.db.lobbies.count_documents({
+        "$or": [{"host": nick}, {"guest": nick}], "status": {"$in": ["waiting", "playing"]},
+        "expires_at": {"$gt": cutoff}
+    }, limit=MAX_ACTIVE_LOBBIES)
+    if active >= MAX_ACTIVE_LOBBIES:
+        raise HTTPException(429, "Too many active lobbies. Finish or cancel an existing lobby.")
+
+async def _receive_ws_json(ws):
+    event = await ws.receive()
+    if event.get("type") == "websocket.disconnect":
+        raise WebSocketDisconnect(event.get("code", 1000))
+    data = event.get("text")
+    if not isinstance(data,str):
+        await ws.close(code=1003, reason="Text messages required")
+        raise WebSocketDisconnect(1003)
+    if len(data) > WS_MAX_MESSAGE or len(data.encode("utf-8")) > WS_MAX_MESSAGE:
+        await ws.close(code=1009, reason="Message too large")
+        raise WebSocketDisconnect(1009)
+    try:
+        msg = json.loads(data)
+    except (ValueError, RecursionError):
+        return None
+    return msg if isinstance(msg, dict) else None
+
+
+
 
 @router.post("/lobbies")
 async def create_lobby(payload: LobbyCreateRequest, nick: str = Depends(require_session)):
+    async with _allocation_lock():
+        return await _create_lobby(payload, nick)
+
+
+async def _create_lobby(payload: LobbyCreateRequest, nick: str):
     if payload.mode not in ("lobby", "lobby_friend", "battle_simple", "battle_ranked"):
         raise HTTPException(400, "Invalid lobby mode")
     if payload.mines >= payload.rows * payload.cols:
         raise HTTPException(400, "Invalid mine count")
-    if payload.mode in ("battle_simple", "battle_ranked"):
-        payload = payload.model_copy(update={"public": True, "rows": 10, "cols": 10, "mines": 20,
-            "lives": 2 if payload.mode == "battle_ranked" else 3, "narc": False, "random_mode": False, "no_flags": False})
+    payload = _ranked_config(payload)
+    if payload.mode not in ("battle_simple", "battle_ranked"):
+        cells = payload.rows * payload.cols
+        if payload.mines > min(int(cells * .6), cells - 10):
+            raise HTTPException(400, "Invalid friend lobby mine density")
+    await _check_lobby_capacity(nick)
+    prune_finished_games()
     for _ in range(8):
         code = _gen_code()
         if not await runtime.db.lobbies.find_one({"code": code}):
@@ -37,6 +95,7 @@ async def create_lobby(payload: LobbyCreateRequest, nick: str = Depends(require_
     seed = secrets.randbits(63)
     host_rating, _ = await _player_rating_and_last_opponent(nick)
     lobby = {
+        "_id": "lobby:" + code,
         "code": code,
         "mode": payload.mode,
         "public": payload.public,
@@ -56,8 +115,12 @@ async def create_lobby(payload: LobbyCreateRequest, nick: str = Depends(require_
         "guest_result": None,
         "created_at": datetime.now(timezone.utc).isoformat(),
         "created_at_epoch": now_ts,
+        "expires_at": datetime.now(timezone.utc) + timedelta(minutes=2 if payload.public else 15),
     }
-    await runtime.db.lobbies.insert_one(lobby)
+    try:
+        await runtime.db.lobbies.insert_one(lobby)
+    except DuplicateKeyError:
+        raise HTTPException(409, "Lobby code collision, please retry.")
     # Public matchmaking: if no opponent joins soon, start with a bot.
     try:
         if lobby.get("public") and str(lobby.get("mode") or "") in ("battle_simple", "battle_ranked"):
@@ -69,6 +132,11 @@ async def create_lobby(payload: LobbyCreateRequest, nick: str = Depends(require_
 
 @router.post("/lobbies/{code}/join")
 async def join_lobby(code: str, nick: str = Depends(require_session)):
+    async with _allocation_lock():
+        return await _join_lobby(code, nick)
+
+
+async def _join_lobby(code: str, nick: str):
     code = _norm_lobby_code(code)
     lobby = await runtime.db.lobbies.find_one({"code": code})
     if not lobby:
@@ -77,6 +145,9 @@ async def join_lobby(code: str, nick: str = Depends(require_session)):
         raise HTTPException(status_code=409, detail="Lobby already started or finished.")
     if lobby["host"] == nick:
         return _sanitize_lobby(lobby)
+    if lobby.get("mode") == "battle_ranked":
+        raise HTTPException(403, "Use ranked matchmaking to join this lobby.")
+    await _check_lobby_capacity(nick)
     if lobby.get("guest") and lobby["guest"] != nick:
         raise HTTPException(status_code=409, detail="Lobby full.")
     joined = await runtime.db.lobbies.update_one({"code": code, "status": "waiting", "guest": None}, {"$set": {"guest": nick}})
@@ -106,6 +177,12 @@ async def start_lobby(code: str, nick: str = Depends(require_session)):
     if not lobby:
         raise HTTPException(status_code=404, detail="Lobby not found.")
 
+    if nick not in (lobby.get("host"), lobby.get("guest")):
+        raise HTTPException(403, "Not in this lobby.")
+    if lobby.get("status") != "waiting":
+        if lobby.get("status") == "playing":
+            return _sanitize_lobby(lobby)  # idempotent and never resets server time
+        raise HTTPException(409, "Lobby already finished.")
     # Public matchmaking lobbies are started by the server automatically.
     if lobby.get("public"):
         lob = await _ensure_lobby_playing(code)
@@ -120,7 +197,10 @@ async def start_lobby(code: str, nick: str = Depends(require_session)):
         raise HTTPException(status_code=403, detail="Only host can start.")
     if not lobby.get("guest"):
         raise HTTPException(status_code=409, detail="No opponent yet.")
-    await runtime.db.lobbies.update_one({"code": code}, {"$set": {"status": "playing", "started_at": datetime.now(timezone.utc).isoformat()}})
+    updated = await runtime.db.lobbies.update_one({"code": code, "status": "waiting", "host": nick, "guest": lobby["guest"]},
+        {"$set": {"status": "playing", "started_at": datetime.now(timezone.utc).isoformat(), "expires_at": datetime.now(timezone.utc) + timedelta(hours=2)}})
+    if not updated.matched_count:
+        raise HTTPException(409, "Lobby changed; refresh and retry.")
     return _sanitize_lobby(await runtime.db.lobbies.find_one({"code": code}))
 
 
@@ -159,7 +239,16 @@ async def report_progress(code: str, payload: Dict[str, Any], nick: str = Depend
 
 @router.post("/matchmaking/find")
 async def matchmaking_find(payload: LobbyCreateRequest, nick: str = Depends(require_session)):
+    async with _allocation_lock():
+        return await _matchmaking_find(payload, nick)
+
+
+async def _matchmaking_find(payload: LobbyCreateRequest, nick: str):
     """Find a public waiting lobby matching mode, else create one."""
+    if payload.mode not in ("battle_simple", "battle_ranked"):
+        raise HTTPException(400, "Invalid matchmaking mode.")
+    payload = _ranked_config(payload)
+    await _check_lobby_capacity(nick)
     my_rating, last_opp_info = await _player_rating_and_last_opponent(nick)
     last_opp, last_opp_at = last_opp_info if isinstance(last_opp_info, tuple) else (None, None)
     now_ts = int(datetime.now(timezone.utc).timestamp())
@@ -192,6 +281,8 @@ async def matchmaking_find(payload: LobbyCreateRequest, nick: str = Depends(requ
     except Exception:
         candidates = []
 
+    if is_ranked:
+        candidates = [candidate for candidate in candidates if not await ranked_repeat_blocked(nick, candidate.get("host"))]
     if candidates:
         def _score(l: dict) -> tuple[int, int]:
             host = (l.get("host") or "")
@@ -200,7 +291,7 @@ async def matchmaking_find(payload: LobbyCreateRequest, nick: str = Depends(requ
                 hrn = int(hr) if hr is not None else 500
             except Exception:
                 hrn = 500
-            diff = abs(hrn - int(my_rating or 500))
+            diff = abs(hrn - int(my_rating if my_rating is not None else 500))
             same_as_last = last_opp and host and str(host).lower() == str(last_opp).lower()
             repeat_penalty = 1 if (same_as_last and not cooldown_ok) else 0
             return (repeat_penalty, diff)
@@ -216,15 +307,15 @@ async def matchmaking_find(payload: LobbyCreateRequest, nick: str = Depends(requ
 
         if last_opp and str((best.get("host") or "")).lower() == str(last_opp).lower() and not cooldown_ok:
             # Only the last opponent is available right now and cooldown hasn't passed; wait for someone else.
-            return await create_lobby(payload, nick)
+            return await _create_lobby(payload, nick)
 
         joined = await runtime.db.lobbies.update_one({"code": best["code"], "guest": None, "status": "waiting"}, {"$set": {"guest": nick}})
         if not joined.modified_count:
-            return await create_lobby(payload, nick)
+            return await _create_lobby(payload, nick)
         await _ensure_lobby_playing(best["code"])
         return _sanitize_lobby(await runtime.db.lobbies.find_one({"code": best["code"]}))
 
-    return await create_lobby(payload, nick)
+    return await _create_lobby(payload, nick)
 
 
 @router.post("/lobbies/{code}/cancel")
@@ -236,7 +327,7 @@ async def cancel_lobby(code: str, nick: str = Depends(require_session)):
     if lobby["host"] != nick and lobby.get("guest") != nick:
         raise HTTPException(status_code=403, detail="Not in this lobby.")
     if lobby["host"] == nick and lobby["status"] == "waiting":
-        await runtime.db.lobbies.delete_one({"code": code})
+        await runtime.db.lobbies.delete_one({"code": code, "status": "waiting", "host": nick})
     elif lobby.get("guest") == nick and lobby.get("status") == "waiting":
         await runtime.db.lobbies.update_one({"code": code, "status": "waiting", "guest": nick}, {"$set": {"guest": None}})
     return {"ok": True}
@@ -247,9 +338,11 @@ async def ws_lobby(code: str, websocket: WebSocket):
     code = _norm_lobby_code(code)
     await websocket.accept()
     try:
-        auth = await asyncio.wait_for(websocket.receive_json(), timeout=5.0)
+        auth = await asyncio.wait_for(_receive_ws_json(websocket), timeout=5.0)
         token = auth.get("token") if isinstance(auth, dict) and auth.get("type") == "auth" else None
-        nick = await _nick_from_token(token) if isinstance(token, str) else None
+        nick = await _nick_from_token(token) if isinstance(token, str) and len(token) <= 256 else None
+    except WebSocketDisconnect:
+        return
     except Exception:
         nick = None
     if not nick:
@@ -279,6 +372,8 @@ async def ws_lobby(code: str, websocket: WebSocket):
 
         game = ACTIVE_GAMES.get(code)
         if not game and lobby.get("status") == "playing":
+            await runtime.db.lobbies.update_one({"code": code, "status": "playing"},
+                {"$set": {"expires_at": datetime.now(timezone.utc) + timedelta(hours=2)}})
             game = _LobbyGame(code, lobby)
             ACTIVE_GAMES[code] = game
         if game:
@@ -329,8 +424,16 @@ async def ws_lobby(code: str, websocket: WebSocket):
             results = {r["player"]: r for r in (lobby.get("host_result"), lobby.get("guest_result")) if r}
             await WS_HUB.send(code, nick, {"type": "duel_over", "winner": winner, "game_ids": lobby["game_ids"], "results": results})
 
+        recent = deque()
         while True:
-            msg = await websocket.receive_json()
+            msg = await _receive_ws_json(websocket)
+            tick = monotonic()
+            while recent and recent[0] <= tick - 1:
+                recent.popleft()
+            if len(recent) >= WS_ACTIONS_PER_SECOND:
+                await websocket.close(code=4429, reason="Too many messages")
+                raise WebSocketDisconnect(4429)
+            recent.append(tick)
             if WS_HUB._conns.get(code, {}).get(nick) is not websocket:
                 return
             if not isinstance(msg, dict):
@@ -341,7 +444,7 @@ async def ws_lobby(code: str, websocket: WebSocket):
 
             if await _nick_from_token(token) != nick:
                 await websocket.close(code=4401, reason="Session expired")
-                return
+                raise WebSocketDisconnect(4401)
             lobby = await _ensure_lobby_playing(code)
             if not lobby:
                 await WS_HUB.send(code, nick, {"type": "error", "error": "Lobby not found"})
@@ -369,20 +472,17 @@ async def ws_lobby(code: str, websocket: WebSocket):
                 continue
 
             if mtype == "theme":
-                try:
-                    th = msg.get("theme") or {}
-                    if isinstance(th, dict):
-                        # Expect keys mine/cell/fx/flag, ignore anything else.
-                        patch = {
-                            "mine": th.get("mine"),
-                            "cell": th.get("cell"),
-                            "fx": th.get("fx"),
-                            "flag": th.get("flag"),
-                        }
-                        game.themes[nick] = patch
-                        await WS_HUB.broadcast(code, {"type": "themes", "themes": game.themes})
-                except Exception:
-                    pass
+                th = msg.get("theme")
+                if isinstance(th, dict):
+                    player = await _get_player(nick) or {}
+                    owned = set(player.get("owned_items") or [])
+                    patch = {}
+                    for key, category in (("mine","mine"), ("cell","cell"), ("fx","explosion"), ("flag","flag")):
+                        value = th.get(key)
+                        default = key + "_default"
+                        patch[key] = value if isinstance(value,str) and value in owned and (SHOP_CATALOG.get(value) or {}).get("category") == category else default
+                    game.themes[nick] = patch
+                    await WS_HUB.broadcast(code, {"type": "themes", "themes": game.themes})
                 continue
 
             # Time limit: resolve duel if it took too long.
@@ -419,6 +519,10 @@ async def ws_lobby(code: str, websocket: WebSocket):
                 pass
 
             if mtype in ("open", "chord"):
+                other = game.guest if nick == game.host else game.host
+                if other != "BOT" and not game.players[nick].started and other not in WS_HUB._conns.get(code, {}):
+                    await WS_HUB.send(code, nick, {"type":"error","error":"Waiting for opponent connection."})
+                    continue
                 r = int(msg.get("r"))
                 c = int(msg.get("c"))
                 res = (game.players[nick].chord(r, c) if mtype == "chord" else game.players[nick].open(r, c))
@@ -473,9 +577,13 @@ async def ws_lobby(code: str, websocket: WebSocket):
                 if not game or nick not in (game.host, game.guest):
                     await WS_HUB.send(code, nick, {"type": "error", "error": "Forbidden"})
                     continue
+                if lobby.get("mode") == "battle_ranked" and await ranked_repeat_blocked(game.host, game.guest):
+                    await WS_HUB.send(code, nick, {"type": "error", "error": "Ranked rematch available after 120 seconds."})
+                    continue
                 game.rematch_votes.add(nick)
                 await WS_HUB.broadcast(code, {"type": "rematch_wait", "who": nick})
-                if game.host in game.rematch_votes and game.guest in game.rematch_votes:
+                if game.host in game.rematch_votes and game.guest in game.rematch_votes and not game.rematch_pending:
+                    game.rematch_pending = True
                     lobby = await runtime.db.lobbies.find_one({"code": code}, {"_id": 0})
                     if not lobby:
                         await WS_HUB.broadcast(code, {"type": "error", "error": "Lobby not found"})
@@ -483,7 +591,11 @@ async def ws_lobby(code: str, websocket: WebSocket):
                     lobby["status"] = "playing"
                     lobby["started_at"] = datetime.now(timezone.utc).isoformat()
                     lobby["seed"] = secrets.randbits(63)
-                    await runtime.db.lobbies.update_one({"code": code}, {"$set": {"status": "playing", "started_at": lobby["started_at"], "host_result": None, "guest_result": None, "game_ids": {}, "seed": lobby["seed"]}})
+                    updated = await runtime.db.lobbies.update_one({"code": code, "status": "finished", "game_ids": game.game_ids},
+                        {"$set": {"status": "playing", "started_at": lobby["started_at"], "host_result": None, "guest_result": None, "game_ids": {}, "seed": lobby["seed"], "expires_at": datetime.now(timezone.utc) + timedelta(hours=2)}})
+                    if not updated.matched_count:
+                        game.rematch_pending = False
+                        continue
 
                     new_game = _LobbyGame(code, lobby)
                     ACTIVE_GAMES[code] = new_game
@@ -536,7 +648,7 @@ async def ws_lobby(code: str, websocket: WebSocket):
             return
         try:
             lobby = await runtime.db.lobbies.find_one({"code": code}, {"_id": 0, "status": 1})
-            if not lobby or lobby.get("status") != "playing":
+            if not lobby or lobby.get("status") != "playing" or WS_HUB._conns.get(code, {}).get(nick) is not websocket:
                 return
             game = ACTIVE_GAMES.get(code)
             if game and not game.finished and nick in (game.host, game.guest):

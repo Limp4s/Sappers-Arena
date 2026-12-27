@@ -25,7 +25,7 @@ async def get_my_achievements(nick: str = Depends(require_session)):
     player = await _get_player(nick)
     if not player:
         raise HTTPException(status_code=404, detail="Player not found.")
-    return achievements.public_state(player, nick)
+    return achievements.public_state(player, nick, include_private_progress=True)
 
 
 @router.get("/achievements/{nickname}")

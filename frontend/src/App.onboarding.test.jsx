@@ -33,7 +33,7 @@ function create() {
 const render=()=>act(async()=>root.render(<App/>));
 const click=selector=>act(async()=>node.querySelector(selector).dispatchEvent(new MouseEvent('click',{bubbles:true})));
 beforeEach(()=>{
- localStorage.clear(); localStorage.setItem('mg_terms_accepted_v1','1');
+ localStorage.clear(); localStorage.setItem('mg_terms_accepted_v1','1'); localStorage.setItem('mg_privacy_accepted_v2','1');
  getStoredNickname.mockReturnValue('Alice');
  axios.post.mockReset(); axios.post.mockRejectedValue(new Error('offline'));
  fetchMe.mockReset(); create();
@@ -61,4 +61,17 @@ test('new account opens real tutorial once, local completion survives failed syn
  expect(node.querySelector('[data-testid="mock-game"]')).toBeNull();
  await click('[data-testid="manual-level"]');
  expect(node.querySelector('[data-testid="mock-game"]').dataset.tutorial).toBe('false');
+});
+
+test('updated email privacy notice requires one acceptance without clearing onboarding', async () => {
+ localStorage.removeItem('mg_privacy_accepted_v2');
+ localStorage.setItem('mg_privacy_accepted_v1','1');
+ fetchMe.mockResolvedValue({nickname:'Alice',onboarding_done:true,is_admin:false});
+ await render();
+ expect(node.querySelector('[data-testid="terms-modal"]')).toBeTruthy();
+ expect(node.querySelector('[data-testid="terms-modal"]').textContent).toContain('Brevo');
+ await click('[data-testid="terms-accept-btn"]');
+ expect(localStorage.getItem('mg_privacy_accepted_v2')).toBe('1');
+ expect(node.querySelector('[data-testid="terms-modal"]')).toBeNull();
+ expect(readOnboarding('alice')).toBe(true);
 });

@@ -1,5 +1,5 @@
 import axios from 'axios';
-import { saveSession, isAdmin, isOwner, fetchMe, registerNick, validatePassword, getToken } from './player';
+import { saveSession, isAdmin, isOwner, fetchMe, registerNick, registerOfflinePractice, loginNick, validatePassword, getToken } from './player';
 
 jest.mock('axios', () => ({ defaults: {}, get: jest.fn(), post: jest.fn() }));
 
@@ -28,12 +28,26 @@ test('an expired or failing online session never becomes a fake offline profile'
 });
 
 test('offline registration cannot create the reserved owner account', async () => {
-  axios.post.mockRejectedValueOnce(new Error('network unavailable'));
-  await expect(registerNick('limp4', 'test-local-password')).rejects.toThrow('Owner callsign is reserved');
+  await expect(registerOfflinePractice('limp4', 'test-local-password')).rejects.toThrow('Owner callsign is reserved');
   expect(getToken()).toBe('');
 });
 
 test('new password policy matches the server', () => {
   expect(validatePassword('short')).not.toBeNull();
   expect(validatePassword('eight888')).toBeNull();
+});
+
+test('email registration does not silently create an offline session on network failure', async () => {
+  axios.post.mockRejectedValueOnce(new Error('network unavailable'));
+  await expect(registerNick('test-person', 'strong-password', 'test@example.invalid')).rejects.toThrow('network');
+  expect(getToken()).toBe('');
+  expect(localStorage.getItem('mg_local_users')).toBeNull();
+});
+
+test('email login persists canonical nickname rather than email address', async () => {
+  axios.post.mockResolvedValueOnce({data:{player:{nickname:'CanonicalNick',is_admin:false},token:'valid-token'}});
+  await loginNick('person@example.invalid','strong-password');
+  expect(axios.post.mock.calls[0][1]).toEqual({email:'person@example.invalid',password:'strong-password'});
+  expect(localStorage.getItem('mg_player')).toBe('CanonicalNick');
+  expect(JSON.stringify(localStorage)).not.toContain('person@example.invalid');
 });

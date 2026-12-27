@@ -107,12 +107,25 @@ def progress_for(player: dict):
     return result
 
 
-def public_state(player, nick=None):
+# Keep public achievements visible, but do not disclose the exact balance,
+# private coin totals, or daily-quest progress of another account.
+PUBLIC_PROGRESS_METRICS = {
+    "games_played", "games_won", "win_streak", "flags_total", "duels_played",
+    "duels_won", "duel_streak", "ranked_played", "campaign_levels_completed", "rating",
+}
+
+
+def public_state(player, nick=None, *, include_private_progress=False):
     unlocked, _ = _ach_get(player)
     known_ids = {d["id"] for d in ACHIEVEMENTS}
     known = {aid: ts for aid, ts in unlocked.items() if aid in known_ids and ts}
+    progress = progress_for(player)
+    if not include_private_progress:
+        progress = {aid: value for aid, value in progress.items()
+                    if aid in known or aid in COLLECTIONS or aid in FEATS
+                    or THRESHOLDS.get(aid, (None,))[0] in PUBLIC_PROGRESS_METRICS}
     return {"nickname": player.get("nickname") or nick, "unlocked": known,
-            "unlocked_count": len(known), "progress": progress_for(player)}
+            "unlocked_count": len(known), "progress": progress}
 
 
 def _ach_should_unlock(player_after: dict, payload: Optional[Any] = None,

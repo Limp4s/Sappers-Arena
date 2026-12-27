@@ -78,6 +78,14 @@ export const FLAG_SKINS = {
   flag_rainbow: { icon: Flag, name: 'Rainbow Flag', price: 2000, color: 'rainbow' },
 };
 
+export const COSMETIC_CATALOG = { ...MINE_ICONS, ...CELL_THEMES, ...FX_EFFECTS, ...FLAG_SKINS };
+export const getRarity = (id) => {
+  const item = COSMETIC_CATALOG[id];
+  const price = item?.price || 0;
+  return price >= 4000 ? 'mythic' : price >= 2000 ? 'legendary' : price >= 1000 ? 'rare' : 'basic';
+};
+Object.entries(COSMETIC_CATALOG).forEach(([id, def]) => { def.id = id; });
+
 export const getAccent = (accent) => ({
   rainbow: '#00E5FF', gold_premium: '#D4AF37', ice_premium: '#67E8F9', fire_premium: '#FB923C',
 }[accent] || accent || '#00E5FF');

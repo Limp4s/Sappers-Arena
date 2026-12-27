@@ -3,7 +3,7 @@ import axios from 'axios';
 import { Coins, Check, ShoppingBag } from 'lucide-react';
 import { MINE_ICONS, CELL_THEMES, FX_EFFECTS, FLAG_SKINS, loadEquipped, saveEquipped, getItemCategory, normalizeEquipped } from '../../lib/shop';
 import { purchaseItem, isOfflineMode, emitNewUnlocked } from '../../lib/player';
-import { SkinPreview } from '../ui/SkinVisuals';
+import { SkinPreview, RarityBadge } from '../ui/SkinVisuals';
 import { t, useLang } from '../../lib/i18n';
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || 'https://Sappers-Arena-backend.onrender.com';
@@ -196,7 +196,7 @@ function ItemCard({ item, isOwned, isEquipped, preview, onBuy, onEquip, disabled
     >
       <div className="skin-preview-surface rounded-lg">{preview}</div>
       <div>
-        <div className="font-display text-xs font-bold tracking-wider text-slate-200">{name}</div>
+        <div className="flex flex-wrap items-start justify-between gap-2"><div className="min-w-0 break-words font-display text-xs font-bold tracking-wider text-slate-200">{name}</div><RarityBadge id={item.id} /></div>
         <div className="flex items-center gap-1 mt-1 text-[11px]">
           {item.price > 0 ? (
             <>

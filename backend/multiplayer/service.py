@@ -1,11 +1,12 @@
 """Lobby lifecycle and online match coordination, including bots."""
 import asyncio
 import random
+import secrets
 import string
 from backend.core.dependencies import _get_player
 from backend.multiplayer.state import ACTIVE_GAMES, BOT_NICK, WS_HUB, _LobbyGame, _PlayerGame, _freeze_duel, _norm_lobby_code, _rng
 from backend.services.rewards import _settle_verified_game
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from typing import List, Optional
 from backend.core import runtime
 from backend import game_authority as authority
@@ -16,7 +17,7 @@ logger = logging.getLogger(__name__)
 
 
 def _gen_code() -> str:
-    return ''.join(random.choices(string.ascii_uppercase + string.digits, k=6))
+    return ''.join(secrets.choice(string.ascii_uppercase + string.digits) for _ in range(6))
 
 
 async def _player_rating_and_last_opponent(nick: str) -> tuple[int, tuple[Optional[str], Optional[int]]]:
@@ -24,7 +25,7 @@ async def _player_rating_and_last_opponent(nick: str) -> tuple[int, tuple[Option
         doc = await _get_player(nick)
         if not doc:
             return (500, (None, None))
-        rating = int(doc.get("rating", 500) or 500)
+        rating = int(doc.get("rating", 500) if doc.get("rating") is not None else 500)
         last_opp = doc.get("last_opponent")
         last_opp_at = doc.get("last_opponent_at")
         try:
@@ -43,6 +44,7 @@ def _sanitize_lobby(doc):
     doc = dict(doc)
     doc.pop("_id", None)
     doc.pop("seed", None)
+    doc.pop("expires_at", None)
     return doc
 
 
@@ -57,8 +59,8 @@ async def _ensure_lobby_playing(code: str) -> Optional[dict]:
 
     if lobby.get("status") == "waiting" and lobby.get("guest"):
         await runtime.db.lobbies.update_one(
-            {"code": code, "status": "waiting"},
-            {"$set": {"status": "playing", "started_at": datetime.now(timezone.utc).isoformat()}},
+            {"code": code, "status": "waiting", "guest": lobby["guest"]},
+            {"$set": {"status": "playing", "started_at": datetime.now(timezone.utc).isoformat(), "expires_at": datetime.now(timezone.utc) + timedelta(hours=2)}},
         )
         lobby = await runtime.db.lobbies.find_one({"code": code}, {"_id": 0})
     return lobby
@@ -75,6 +77,9 @@ async def _start_bot_if_needed(code: str):
         if lobby.get("guest") != BOT_NICK and lobby.get("host") != BOT_NICK:
             return
 
+        human = lobby["host"] if lobby.get("guest") == BOT_NICK else lobby["guest"]
+        if human not in WS_HUB._conns.get(code, {}):
+            return
         game = ACTIVE_GAMES.get(code)
         if not game:
             game = _LobbyGame(code, lobby)
@@ -266,7 +271,7 @@ async def _start_bot_if_needed(code: str):
                 lobby_now = await runtime.db.lobbies.find_one({"code": code}, {"_id": 0, "status": 1})
                 if not lobby_now or lobby_now.get("status") not in ("playing", "finished"):
                     return
-                if game.finished:
+                if game.finished or ACTIVE_GAMES.get(code) is not game or human not in WS_HUB._conns.get(code, {}):
                     return
 
                 bp = game.players.get(bot)
@@ -378,7 +383,7 @@ async def _bot_autofill_after_timeout(code: str, timeout_seconds: int = 15):
         started_at = datetime.now(timezone.utc).isoformat()
         await runtime.db.lobbies.update_one(
             {"code": code, "status": "waiting", "guest": None},
-            {"$set": {"guest": BOT_NICK, "status": "playing", "started_at": started_at}},
+            {"$set": {"guest": BOT_NICK, "status": "playing", "started_at": started_at, "expires_at": datetime.now(timezone.utc) + (timedelta(hours=2) if WS_HUB._conns.get(code) else timedelta(minutes=2))}},
         )
         lobby = await runtime.db.lobbies.find_one({"code": code}, {"_id": 0})
         if not lobby:
@@ -419,3 +424,29 @@ async def _finish_duel(code, game, winner):
     updated = await runtime.db.lobbies.find_one({"code": code}) or {}
     results = {r["player"]: r for r in (updated.get("host_result"), updated.get("guest_result")) if r}
     await WS_HUB.broadcast(code, {"type": "duel_over", "winner": winner, "game_ids": ids, "results": results})
+
+
+RANKED_REPEAT_SECONDS = 120
+
+async def ranked_repeat_blocked(first, second):
+    if not first or not second or BOT_NICK in (first, second):
+        return False
+    cutoff = datetime.now(timezone.utc) - timedelta(seconds=RANKED_REPEAT_SECONDS)
+    active_pair = await runtime.db.lobbies.find_one({"mode": "battle_ranked", "status": "playing",
+        "$or": [{"host": first, "guest": second}, {"host": second, "guest": first}],
+        "expires_at": {"$gt": datetime.now(timezone.utc)}}, {"_id": 1})
+    if active_pair:
+        return True
+    game = await runtime.db.active_games.find_one({
+        "$or": [{"owner": first.lower(), "opponent": second.lower()},
+                {"owner": second.lower(), "opponent": first.lower()}],
+        "mode": "battle_ranked", "finished_at": {"$gt": cutoff}, "done": True
+    }, {"_id": 1})
+    return bool(game)
+
+
+def prune_finished_games():
+    cutoff = datetime.now(timezone.utc) - timedelta(minutes=30)
+    for code, game in tuple(ACTIVE_GAMES.items()):
+        if game.finished and game.game_ids and getattr(game, "finish_at", datetime.now(timezone.utc)) < cutoff and not WS_HUB._conns.get(code):
+            ACTIVE_GAMES.pop(code, None)

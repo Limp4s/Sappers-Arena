@@ -310,7 +310,7 @@ export default function MinesweeperGame({ config, onCoinsEarned }) {
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(' + cols + ', minmax(0, 1fr))', gap: '3px' }}>
               {board.map((row, r) => row.map((cell, c) => <Cell key={r + '-' + c} cell={cell} r={r} c={c}
                 onReveal={revealCell} onFlag={flagCell} onChord={chordCell} flagDisabled={config.no_flags} disabled={busy || Boolean(error) || status === 'won' || status === 'lost'}
-                revealDelay={Math.min(300, (r + c) * 4)} mineIcon={mineDef.icon} cellTheme={cellTheme} flagColor={flagDef.color} flagMode={flagMode} />))}
+                revealDelay={Math.min(300, (r + c) * 4)} mineSkin={mineDef.id} cellTheme={cellTheme} flagColor={flagDef.color} flagSkin={flagDef.id} flagMode={flagMode} />))}
             </div>
           </div>
         </div>

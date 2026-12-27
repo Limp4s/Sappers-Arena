@@ -22,3 +22,18 @@ Campaign unlocks and rewards come from server data. Offline/practice runs remain
 Update frontend and backend together: old clients that submit arbitrary results are intentionally no longer compatible. Test against a dedicated staging database before replacing production. The old public emergency administrator password endpoint is removed. Use the operator-only admin CLI for rotation.
 
 Active WebSocket rounds are still process-local: a server restart may interrupt unfinished online matches. Receipts stay in server data so repeating settlement does not duplicate rewards; long-running deployments should monitor and safely manage receipt retention. Real MongoDB integration and independent-player testing should happen before public rollout.
+
+
+## Email authentication API
+
+- `GET /api/auth/config` → `{email_enabled, email_required}`.
+- `POST /api/players/register`: `{nickname,password,email?}`. With configured Brevo → `{verification_required:true, challenge_id}` (account not created yet). Without email configuration → legacy `{player,token}`.
+- `POST /api/players/login`: `{nickname,password}` or `{email,password}`. A nickname field containing an email is also accepted. Unverified addresses cannot authenticate.
+- `POST /api/players/verify-email`: `{challenge_id,code}` → registered `{player,token,verified:true}` or bound account `{player,verified:true}`. Binding requires the current authenticated session.
+- `POST /api/players/email/bind`: authenticated `{email,password}` → `{verification_required:true,challenge_id}`. Only accounts without a verified email may bind an address.
+- `POST /api/players/resend-code`: `{challenge_id}` → generic `{ok:true}`.
+- `POST /api/players/password/forgot`: `{email}` → generic `{ok:true,challenge_id}`, including unknown accounts; no membership signal.
+- `POST /api/players/password/reset`: `{challenge_id,code,new_password}` → `{ok:true}`; revokes prior sessions.
+- Account response and authenticated `GET /api/me` include own verified `email` and `email_verified`. Public, friend and ranked responses never expose these fields.
+
+Challenge IDs are opaque and code values must be exactly six decimal digits. The server validates expiry, attempt count, account identity and one-time use.
