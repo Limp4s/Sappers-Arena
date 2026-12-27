@@ -1,5 +1,7 @@
 import React from 'react';
 import { Bomb, Flag, Heart, Timer, Trophy, Zap, RefreshCw, Skull, Coins, Infinity as InfinityIcon } from 'lucide-react';
+import { SkinFlag } from '../ui/SkinVisuals';
+import { getAccent, getSkinGradient } from '../../lib/shop';
 import { t, useLang } from '../../lib/i18n';
 
 export const Cell = React.memo(function Cell({
@@ -7,19 +9,27 @@ export const Cell = React.memo(function Cell({
   mineIcon: MineIcon = Bomb,
   cellTheme,
   flagColor = '#FFD700',
-  flagMode = false,
+  flagMode = false, onChord, flagDisabled = false,
 }) {
   const touchRef = React.useRef({ timer: null, triggered: false, skipClick: false });
-  const svgUid = React.useId();
 
   const handleClick = (e) => {
     if (touchRef.current.skipClick) { touchRef.current.skipClick = false; return; }
     e.preventDefault();
-    if (disabled || cell.revealed || cell.flagged) return;
-    if (flagMode) onFlag(r, c);
-    else onReveal(r, c);
+    if (disabled) return;
+    if (cell.revealed) {
+      if (!cell.mine && cell.adjacent && onChord) onChord(r, c);
+      return;
+    }
+    if (!flagMode && cell.flagged) return;
+    if (flagMode && !flagDisabled) onFlag(r, c);
+    else if (!flagMode) onReveal(r, c);
   };
-  const handleContext = (e) => { e.preventDefault(); if (disabled || cell.revealed) return; onFlag(r, c); };
+  const handleContext = (e) => { e.preventDefault(); if (disabled || cell.revealed || flagDisabled) return; onFlag(r, c); };
+  const handleKeyDown = (e) => {
+    if (e.key === 'Enter' || e.key === ' ') handleClick(e);
+    if (e.key.toLowerCase() === 'f') handleContext(e);
+  };
 
   const clearTouchTimer = () => {
     if (touchRef.current.timer) {
@@ -29,7 +39,7 @@ export const Cell = React.memo(function Cell({
   };
 
   const handleTouchStart = (e) => {
-    if (disabled || cell.revealed) return;
+    if (disabled || cell.revealed || flagDisabled) return;
     touchRef.current.triggered = false;
     clearTouchTimer();
     touchRef.current.timer = setTimeout(() => {
@@ -43,8 +53,13 @@ export const Cell = React.memo(function Cell({
     clearTouchTimer();
   };
 
+  React.useEffect(() => () => clearTimeout(touchRef.current.timer), []);
   const handleTouchEnd = (e) => {
-    if (disabled || cell.revealed) return;
+    if (disabled) return;
+    if (cell.revealed) {
+      if (!cell.mine && cell.adjacent && onChord) { e.preventDefault(); onChord(r,c); }
+      return;
+    }
     const wasTriggered = touchRef.current.triggered;
     clearTouchTimer();
     if (wasTriggered) {
@@ -53,26 +68,17 @@ export const Cell = React.memo(function Cell({
     }
     touchRef.current.skipClick = true;
     e.preventDefault();
-    if (cell.flagged) return;
-    if (flagMode) onFlag(r, c);
-    else onReveal(r, c);
+    if (!flagMode && cell.flagged) return;
+    if (flagMode && !flagDisabled) onFlag(r,c);
+    else if (!flagMode) onReveal(r,c);
   };
 
   let className = 'cell';
   let content = null;
   const numColor = cellTheme?.number?.[cell.adjacent] || '#00E5FF';
   const accent = cellTheme?.accent || '#00E5FF';
-  const accentColor = accent === 'rainbow'
-    ? '#00E5FF'
-    : (accent === 'gold_premium'
-      ? '#D4AF37'
-      : (accent === 'ice_premium'
-        ? '#67E8F9'
-        : (accent === 'fire_premium' ? '#FB923C' : accent)));
-  if (accent === 'rainbow') className += ' cell-rainbow';
-  if (accent === 'gold_premium') className += ' cell-gold-premium';
-  if (accent === 'ice_premium') className += ' cell-ice-premium';
-  if (accent === 'fire_premium') className += ' cell-fire-premium';
+  const accentColor = getAccent(accent);
+  const gradient = getSkinGradient(accent);
 
   if (cell.revealed) {
     if (cell.mine) {
@@ -84,7 +90,7 @@ export const Cell = React.memo(function Cell({
         content = (
           <span style={{
             color: numColor,
-            textShadow: `0 0 6px ${numColor}80`,
+
             fontSize: '0.85rem',
           }}>{cell.adjacent}</span>
         );
@@ -92,44 +98,22 @@ export const Cell = React.memo(function Cell({
     }
   } else if (cell.flagged) {
     className += ' cell-flag';
-    if (flagColor === 'rainbow') {
-      const gid = `rf-${String(svgUid).replace(/[^a-zA-Z0-9_-]/g, '')}`;
-      content = (
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" strokeLinecap="round" strokeLinejoin="round" style={{ overflow: 'visible', display: 'block' }}>
-          <defs>
-            <linearGradient id={gid} x1="0" y1="0" x2="24" y2="0" gradientUnits="userSpaceOnUse" spreadMethod="reflect">
-              <stop offset="0%" stopColor="#00E5FF" />
-              <stop offset="20%" stopColor="#00FF9D" />
-              <stop offset="40%" stopColor="#FFD700" />
-              <stop offset="60%" stopColor="#FF2A6D" />
-              <stop offset="80%" stopColor="#A855F7" />
-              <stop offset="100%" stopColor="#00E5FF" />
-              <animateTransform attributeName="gradientTransform" type="translate" values="-24 0; 24 0" dur="3.8s" repeatCount="indefinite" />
-            </linearGradient>
-          </defs>
-          <path d="M4 22V4" stroke={`url(#${gid})`} strokeWidth="4.6" opacity="0.28" style={{ filter: 'drop-shadow(0 0 2px rgba(0,229,255,0.45)) drop-shadow(0 0 3px rgba(255,42,109,0.25))' }} />
-          <path d="M4 4H14l-1.5 4L14 12H4" stroke={`url(#${gid})`} strokeWidth="4.6" opacity="0.28" style={{ filter: 'drop-shadow(0 0 2px rgba(0,255,157,0.35)) drop-shadow(0 0 3px rgba(168,85,247,0.25))' }} />
-          <path d="M4 22V4" stroke={`url(#${gid})`} strokeWidth="2.5" />
-          <path d="M4 4H14l-1.5 4L14 12H4" stroke={`url(#${gid})`} strokeWidth="2.5" />
-        </svg>
-      );
-    } else {
-      content = <Flag size={14} strokeWidth={2.5} style={{ color: flagColor }} />;
-    }
+    content = <SkinFlag color={flagColor} />;
   } else {
     className += ' cell-hidden';
   }
 
-  // Apply themed accent for hover/revealed border via inline style for non-default themes
-  const themedStyle = {};
-  if (cell.revealed && !cell.mine && cellTheme && cellTheme.accent !== '#00E5FF') {
-    themedStyle.borderColor = `${accentColor}33`;
-    themedStyle.boxShadow = `inset 0 0 12px ${accentColor}14`;
-  }
+  // Keep the flag and mine status legible; only the regular cells use premium gradients.
+  if (gradient && !(cell.revealed && cell.mine) && !cell.flagged) className += ' cell-premium';
+  const themedStyle = {
+    '--skin-accent': accentColor,
+    '--skin-gradient': gradient || accentColor,
+    '--flag-accent': flagColor === 'rainbow' ? '#00E5FF' : flagColor,
+  };
 
   return (
-    <div className={className}
-      onClick={handleClick} onContextMenu={handleContext}
+    <div className={className} role="button" tabIndex={disabled ? -1 : 0} aria-disabled={!!disabled} aria-label={(r+1) + ", " + (c+1) + (cell.revealed ? (cell.mine ? " bomb" : " " + cell.adjacent) : (cell.flagged ? " flag" : ""))}
+      onClick={handleClick} onContextMenu={handleContext} onKeyDown={handleKeyDown}
       onTouchStart={handleTouchStart} onTouchMove={handleTouchMove} onTouchEnd={handleTouchEnd}
       data-testid={`grid-cell-${r}-${c}`}
       style={{
@@ -210,7 +194,7 @@ export const GameOverModal = ({
   coinsAwarded = 0, ratingDelta = 0, noSubmit = false, mode, flags = 0,
   lobbyResult = null, opponent = null,
   rematchWaiting = false, rematchVoted = false, oppRematchVoted = false, rematchSecondsLeft = 0,
-  levelId = null,
+  levelId = null, practice = false,
 }) => {
   const [submitting, setSubmitting] = React.useState(false);
   const [autoSubmitted, setAutoSubmitted] = React.useState(false);
@@ -286,7 +270,7 @@ export const GameOverModal = ({
 
         {noSubmit && won && (
           <div className="text-center text-[11px] neon-gold font-mono mb-4" data-testid="admin-nosubmit">
-            {t('game.adminNoSubmit')}
+            {t(practice ? 'game.practiceNoSubmit' : 'game.adminNoSubmit')}
           </div>
         )}
         {!noSubmit && won && (submitting || !submitted) && (

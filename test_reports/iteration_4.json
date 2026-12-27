@@ -37,7 +37,7 @@
     "backend": "100% (59/59 pytest)",
     "frontend": "100% (all target selectors/flows verified, no compile/page errors)"
   },
-  "test_credentials": "Admin nickname is 'Limp4' (case-insensitive), registered in MongoDB. All generated test players use TEST_<hex8>/RANK_<hex8>/CAMP_<hex8>/UNREG_<hex8>/REG_<hex8> prefixes for easy cleanup.",
+  "test_credentials": "Removed from source control. Use isolated test fixtures.",
   "seed_data_creation": "conftest.py session-autouse still seeds TEST_Alpha/Beta/S*/Camp*/Cust/StatsAgent/V/X registrations (idempotent on 409). test_iteration4_shop_rating.py creates per-test unique registered players and submits several campaign wins (level_id=10) to farm coins for the purchase happy-path test. No manual seed required.",
   "retest_needed": false,
   "main_agent_can_self_test": true,

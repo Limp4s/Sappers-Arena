@@ -7,7 +7,7 @@ import { t, useLang } from '../../lib/i18n';
 const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
 const computeMaxMines = (rows, cols) => {
   const total = rows * cols;
-  return Math.max(1, Math.min(Math.floor(total * 0.6), total - 10));
+  return Math.max(1, Math.min(Math.floor(total * 0.6), total - 10, 500));
 };
 
 export default function CustomView({ onStartCustom, onStartCustomWithLobby, player }) {

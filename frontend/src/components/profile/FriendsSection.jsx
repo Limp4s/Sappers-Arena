@@ -12,19 +12,19 @@ export default function FriendsSection({ player, onPlayerUpdate }) {
   const [addFriendMsg, setAddFriendMsg] = React.useState(null);
 
   React.useEffect(() => {
+    setPendingRequests(player?.friend_requests_pending || []);
+  }, [player?.friend_requests_pending]);
+
+  React.useEffect(() => {
     if (!player?.nick) return;
+    let cancelled = false;
+    setFriends([]);
     setFriendsLoading(true);
     getFriends()
-      .then((r) => {
-        setFriends(r?.friends || []);
-        const pending = player?.friend_requests_pending || [];
-        setPendingRequests(pending);
-      })
-      .catch(() => {
-        setFriends([]);
-        setPendingRequests([]);
-      })
-      .finally(() => setFriendsLoading(false));
+      .then((r) => { if (!cancelled) setFriends(r?.friends || []); })
+      .catch(() => {})
+      .finally(() => { if (!cancelled) setFriendsLoading(false); });
+    return () => { cancelled = true; };
   }, [player?.nick]);
 
   const handleAddFriend = async () => {

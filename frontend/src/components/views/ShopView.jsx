@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import axios from 'axios';
-import { Coins, Check, Lock, ShoppingBag, Bomb, WifiOff } from 'lucide-react';
-import { MINE_ICONS, CELL_THEMES, FX_EFFECTS, FLAG_SKINS, loadEquipped, saveEquipped, getItemCategory } from '../../lib/shop';
+import { Coins, Check, ShoppingBag } from 'lucide-react';
+import { MINE_ICONS, CELL_THEMES, FX_EFFECTS, FLAG_SKINS, loadEquipped, saveEquipped, getItemCategory, normalizeEquipped } from '../../lib/shop';
 import { purchaseItem, isOfflineMode } from '../../lib/player';
+import { SkinPreview } from '../ui/SkinVisuals';
 import { t, useLang } from '../../lib/i18n';
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || 'https://Sappers-Arena-backend.onrender.com';
@@ -11,15 +12,14 @@ const API = `${BACKEND_URL}/api`;
 export default function ShopView({ player, onPlayerUpdate }) {
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [equipped, setEquipped] = useState(() => loadEquipped(player?.nick));
+  const [equipped, setEquipped] = useState(() => normalizeEquipped(loadEquipped(player?.nick), player?.owned_items));
   const [buying, setBuying] = useState(null);
   const [msg, setMsg] = useState(null);
-  const svgUid = React.useId();
   useLang();
 
   useEffect(() => {
     axios.get(`${API}/shop/items`).then(r => {
-      setItems(r.data || []);
+      setItems((Array.isArray(r.data) ? r.data : []).filter(item => item && !item.id?.endsWith('_default')));
       setLoading(false);
     }).catch(() => {
       const localCatalog = [];
@@ -46,18 +46,16 @@ export default function ShopView({ player, onPlayerUpdate }) {
     });
   }, []);
 
-  useEffect(() => { saveEquipped(equipped, player?.nick); }, [equipped, player?.nick]);
-
   useEffect(() => {
-    setEquipped(loadEquipped(player?.nick));
-  }, [player?.nick]);
+    setEquipped(normalizeEquipped(loadEquipped(player?.nick), player?.owned_items));
+  }, [player?.nick, player?.owned_items]);
 
   const owned = new Set(player?.owned_items || []);
   // Defaults always owned
   owned.add('mine_default'); owned.add('cell_default'); owned.add('fx_default'); owned.add('flag_default');
 
   const handleBuy = async (itemId, price) => {
-    if (!player) return;
+    if (!player || buying) return;
     if (isOfflineMode()) {
       setMsg({ type: 'err', text: 'Purchases require internet connection.' });
       return;
@@ -73,7 +71,11 @@ export default function ShopView({ player, onPlayerUpdate }) {
       onPlayerUpdate(res.player);
       // Auto-equip the new item
       const cat = getItemCategory(itemId);
-      if (cat) setEquipped((e) => ({ ...e, [cat === 'explosion' ? 'fx' : cat]: itemId }));
+      if (cat) {
+        const next = { ...loadEquipped(player?.nick), [cat === 'explosion' ? 'fx' : cat]: itemId };
+        saveEquipped(next, player?.nick);
+        setEquipped(next);
+      }
       setMsg({ type: 'ok', text: t('shop.acquired').replace('{id}', itemId) });
     } catch (e) {
       const detail = e?.response?.data?.detail || t('shop.purchaseFailed');
@@ -85,90 +87,15 @@ export default function ShopView({ player, onPlayerUpdate }) {
 
   const handleEquip = (itemId) => {
     const cat = getItemCategory(itemId);
-    if (!cat) return;
+    if (!cat || !owned.has(itemId)) return;
     const slot = cat === 'explosion' ? 'fx' : cat;
-    setEquipped((e) => ({ ...e, [slot]: itemId }));
+    const next = { ...normalizeEquipped(loadEquipped(player?.nick), player?.owned_items), [slot]: itemId };
+    saveEquipped(next, player?.nick);
+    setEquipped(next);
     setMsg({ type: 'ok', text: t('shop.equippedMsg').replace('{id}', itemId) });
   };
 
-  const renderMeta = (id) => {
-    if (id.startsWith('mine_')) {
-      const def = MINE_ICONS[id];
-      if (!def) return null;
-      const Icon = def.icon;
-      return <div className="flex items-center justify-center h-16 neon-cyan"><Icon size={34} strokeWidth={2} /></div>;
-    }
-    if (id.startsWith('cell_')) {
-      const def = CELL_THEMES[id];
-      if (!def) return null;
-      const accent = def.accent === 'rainbow'
-        ? '#00E5FF'
-        : (def.accent === 'gold_premium'
-          ? '#D4AF37'
-          : (def.accent === 'ice_premium'
-            ? '#67E8F9'
-            : (def.accent === 'fire_premium' ? '#FB923C' : def.accent)));
-      return (
-        <div className="flex items-center justify-center h-16">
-          <div className="grid grid-cols-3 gap-1">
-            {[1,2,3,4,5,6].map(n => (
-              <div key={n} className="w-4 h-4 rounded-sm border" style={{
-                borderColor: accent, background: 'rgba(0,0,0,0.5)',
-                color: def.number[n], fontSize: 9, display: 'flex', alignItems: 'center', justifyContent: 'center',
-                fontFamily: 'JetBrains Mono', fontWeight: 700,
-              }}>{n}</div>
-            ))}
-          </div>
-        </div>
-      );
-    }
-    if (id.startsWith('fx_')) {
-      const def = FX_EFFECTS[id];
-      if (!def) return null;
-      const bg = def.color === 'rainbow_premium'
-        ? 'linear-gradient(90deg, #00E5FF, #00FF9D, #FFD700, #FF2A6D, #A855F7, #00E5FF)'
-        : (def.color === 'gold_premium'
-          ? 'linear-gradient(90deg, #7a5b18, #d4af37, #ffec8b, #d4af37, #7a5b18)'
-          : (def.color === 'ice_premium'
-            ? 'linear-gradient(90deg, #0ea5e9, #67e8f9, #e0f2fe, #67e8f9, #0ea5e9)'
-            : (def.color === 'fire_premium'
-              ? 'linear-gradient(90deg, #7c2d12, #fb923c, #fbbf24, #ef4444, #fb923c, #7c2d12)'
-          : (def.color === 'rainbow'
-            ? 'radial-gradient(circle at center, rgba(255,215,0,0.45), rgba(0,229,255,0.35), rgba(255,42,109,0.35), transparent 70%)'
-            : def.color))));
-      return <div className="h-16 rounded-lg" style={{ background: bg }} />;
-    }
-    if (id.startsWith('flag_')) {
-      const def = FLAG_SKINS[id];
-      if (!def) return null;
-      const Icon = def.icon;
-      if (def.color === 'rainbow') {
-        const gid = `shop-flag-${id}-${String(svgUid).replace(/[^a-zA-Z0-9_-]/g, '')}`;
-        return (
-          <div className="flex items-center justify-center h-16">
-            <svg width="28" height="28" viewBox="0 0 24 24" fill="none" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-              <defs>
-                <linearGradient id={gid} x1="0" y1="0" x2="24" y2="0" gradientUnits="userSpaceOnUse" spreadMethod="reflect">
-                  <stop offset="0%" stopColor="#00E5FF" />
-                  <stop offset="25%" stopColor="#00FF9D" />
-                  <stop offset="50%" stopColor="#FFD700" />
-                  <stop offset="75%" stopColor="#FF2A6D" />
-                  <stop offset="100%" stopColor="#A855F7" />
-                  <animateTransform attributeName="gradientTransform" type="translate" values="-24 0; 24 0" dur="3.8s" repeatCount="indefinite" />
-                </linearGradient>
-              </defs>
-              <path d="M4 22V4" stroke={`url(#${gid})`} strokeWidth="4.8" opacity="0.25" style={{ filter: 'drop-shadow(0 0 2px rgba(0,229,255,0.45)) drop-shadow(0 0 3px rgba(255,42,109,0.25))' }} />
-              <path d="M4 4H14l-1.5 4L14 12H4" stroke={`url(#${gid})`} strokeWidth="4.8" opacity="0.25" style={{ filter: 'drop-shadow(0 0 2px rgba(0,255,157,0.35)) drop-shadow(0 0 3px rgba(168,85,247,0.25))' }} />
-              <path d="M4 22V4" stroke={`url(#${gid})`} />
-              <path d="M4 4H14l-1.5 4L14 12H4" stroke={`url(#${gid})`} />
-            </svg>
-          </div>
-        );
-      }
-      return <div className="flex items-center justify-center h-16"><Icon size={28} strokeWidth={2.5} style={{ color: def.color || '#FFD700' }} /></div>;
-    }
-    return null;
-  };
+  const renderMeta = (id) => <SkinPreview id={id} />;
 
   const sortByPrice = (a, b) => {
     const ap = Number(a?.price ?? 0);
@@ -240,7 +167,8 @@ export default function ShopView({ player, onPlayerUpdate }) {
                     isOwned={owned.has(item.id)}
                     isEquipped={equipped[group.key === 'explosion' ? 'fx' : group.key] === item.id}
                     preview={renderMeta(item.id)}
-                    disabled={buying === item.id}
+                    disabled={Boolean(buying)}
+                    processing={buying === item.id}
                     onBuy={() => handleBuy(item.id, item.price)}
                     onEquip={() => handleEquip(item.id)}
                   />
@@ -254,18 +182,18 @@ export default function ShopView({ player, onPlayerUpdate }) {
   );
 }
 
-function ItemCard({ item, isOwned, isEquipped, preview, onBuy, onEquip, disabled }) {
+function ItemCard({ item, isOwned, isEquipped, preview, onBuy, onEquip, disabled, processing }) {
   const nameKey = `shop.items.${item.id}`;
   const localized = t(nameKey);
   const name = localized === nameKey ? item.name : localized;
   return (
     <div
-      className={`glass-panel rounded-xl p-4 flex flex-col gap-3 transition-all border ${
+      className={`skin-shop-card rounded-xl p-4 flex flex-col gap-3 border ${
         isEquipped ? 'border-[#00FF9D]/60 shadow-[0_0_18px_rgba(0,255,157,0.25)]' : 'border-white/10'
       }`}
       data-testid={`shop-item-${item.id}`}
     >
-      <div className="glass-panel-light rounded-lg">{preview}</div>
+      <div className="skin-preview-surface rounded-lg">{preview}</div>
       <div>
         <div className="font-display text-xs font-bold tracking-wider text-slate-200">{name}</div>
         <div className="flex items-center gap-1 mt-1 text-[11px]">
@@ -295,7 +223,7 @@ function ItemCard({ item, isOwned, isEquipped, preview, onBuy, onEquip, disabled
           className="neon-btn w-full py-2 text-[11px]"
           data-testid={`shop-buy-${item.id}`}
         >
-          {disabled ? t('shop.buying') : t('shop.buy')}
+          {processing ? t('shop.buying') : t('shop.buy')}
         </button>
       )}
     </div>

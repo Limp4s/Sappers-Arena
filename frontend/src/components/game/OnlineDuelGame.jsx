@@ -3,11 +3,10 @@ import { ArrowLeft, ShieldAlert, Swords } from 'lucide-react';
 import { Cell, StatsBar, GameOverModal } from './GameParts';
 import { t, useLang } from '../../lib/i18n';
 import { connectLobbyWs } from '../../lib/lobby_ws';
-import { submitScore } from '../../lib/player';
-import { submitLobbyResult } from '../../lib/lobby';
+import { settleServerGame } from '../../lib/server_game';
 import { loadEquipped, MINE_ICONS, CELL_THEMES, FX_EFFECTS, FLAG_SKINS } from '../../lib/shop';
-import { recordDailyProgress } from '../../lib/dailies';
 import { sfx } from '../../lib/sounds';
+import { ExplosionFlash } from '../ui/SkinVisuals';
 import AchievementBanner from '../ui/AchievementBanner';
 
 const makeEmptyBoard = (rows, cols) => Array.from({ length: rows }, () => Array.from({ length: cols }, () => ({
@@ -20,7 +19,7 @@ const makeEmptyBoard = (rows, cols) => Array.from({ length: rows }, () => Array.
 
 const applyChanges = (board, changes) => {
   if (!Array.isArray(changes) || changes.length === 0) return board;
-  const next = board.map((row) => row.map((c) => ({ ...c })));
+  const next = board.map(row => [...row]);
   for (const ch of changes) {
     const r = ch?.r;
     const c = ch?.c;
@@ -30,9 +29,9 @@ const applyChanges = (board, changes) => {
       ...next[r][c],
       revealed: !!ch.revealed,
       flagged: !!ch.flagged,
-      mine: !!ch.mine,
+      mine: !!ch.revealed && !!ch.mine,
       exploded: !!ch.exploded,
-      adjacent: ch.adjacent ?? next[r][c].adjacent,
+      adjacent: ch.revealed ? (ch.adjacent ?? 0) : 0,
     };
   }
   return next;
@@ -63,6 +62,9 @@ export default function OnlineDuelGame({ config, onCoinsEarned }) {
 
   const [myBoard, setMyBoard] = useState(() => makeEmptyBoard(rows, cols));
   const [oppBoard, setOppBoard] = useState(() => makeEmptyBoard(rows, cols));
+  const [flagMode, setFlagMode] = useState(false);
+  const [actualMines, setActualMines] = useState(mines);
+  const [flagsDisabled, setFlagsDisabled] = useState(Boolean(config.no_flags));
   const [status, setStatus] = useState('idle'); // idle | playing | won | lost
   const [timer, setTimer] = useState(0);
   const [lives, setLives] = useState(livesTotal);
@@ -78,6 +80,12 @@ export default function OnlineDuelGame({ config, onCoinsEarned }) {
   const [startedAt, setStartedAt] = useState(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [submitted, setSubmitted] = useState(false);
+  const [resultId, setResultId] = useState(null);
+  const [finalScore, setFinalScore] = useState(null);
+  const [settlementError, setSettlementError] = useState(false);
+  const settledId = useRef(null);
+  const settlingId = useRef(null);
+  const currentResultId = useRef(null);
   const [coinsAwarded, setCoinsAwarded] = useState(0);
   const [ratingDelta, setRatingDelta] = useState(0);
   const [rematchWaiting, setRematchWaiting] = useState(false);
@@ -85,6 +93,12 @@ export default function OnlineDuelGame({ config, onCoinsEarned }) {
   const [oppRematchVoted, setOppRematchVoted] = useState(false);
   const [rematchSecondsLeft, setRematchSecondsLeft] = useState(0);
   const [newUnlocked, setNewUnlocked] = useState([]);
+  const [explosionFx, setExplosionFx] = useState(null);
+  useEffect(() => {
+    if (!explosionFx) return undefined;
+    const timeout = setTimeout(() => setExplosionFx(null), 500);
+    return () => clearTimeout(timeout);
+  }, [explosionFx]);
 
   useLang();
   const timerRef = useRef(null);
@@ -99,8 +113,12 @@ export default function OnlineDuelGame({ config, onCoinsEarned }) {
   const startedAtRef = useRef(null);
   const serverOffsetRef = useRef(0);
   const statusRef = useRef('idle');
+  const livesRef = useRef(lives);
+  const localThemeRef = useRef(localTheme);
+  livesRef.current = lives;
+  localThemeRef.current = localTheme;
 
-  const minesLeft = useMemo(() => mines, [mines]);
+  const minesLeft = useMemo(() => Math.max(0, actualMines - myBoard.reduce((n, row) => n + row.filter(c => c.flagged).length, 0)), [actualMines, myBoard]);
   const gridStyle = useMemo(() => ({ display: 'grid', gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`, gap: '3px' }), [cols]);
 
   useEffect(() => {
@@ -135,6 +153,7 @@ export default function OnlineDuelGame({ config, onCoinsEarned }) {
   useEffect(() => () => stopTimer(), [stopTimer]);
 
   useEffect(() => {
+    const rematchSend = rematchSendRef.current;
     return () => {
       if (rematchTimeoutRef.current) {
         clearTimeout(rematchTimeoutRef.current);
@@ -144,9 +163,9 @@ export default function OnlineDuelGame({ config, onCoinsEarned }) {
         clearInterval(rematchTickRef.current);
         rematchTickRef.current = null;
       }
-      if (rematchSendRef.current.t) {
-        clearTimeout(rematchSendRef.current.t);
-        rematchSendRef.current.t = null;
+      if (rematchSend.t) {
+        clearTimeout(rematchSend.t);
+        rematchSend.t = null;
       }
     };
   }, []);
@@ -215,7 +234,7 @@ export default function OnlineDuelGame({ config, onCoinsEarned }) {
 
           // Send our current theme to the server so opponent can render it.
           try {
-            wsRef.current?.send?.({ type: 'theme', theme: localTheme });
+            wsRef.current?.send?.({ type: 'theme', theme: localThemeRef.current });
           } catch {}
         },
         onError: (e) => {
@@ -251,7 +270,7 @@ export default function OnlineDuelGame({ config, onCoinsEarned }) {
             setThemes(msg.themes || {});
           }
 
-          const nextStatus = msg.status === 'playing' ? 'playing' : 'idle';
+          const nextStatus = msg.status === 'playing' ? 'playing' : (currentResultId.current ? statusRef.current : 'idle');
           const prevStatus = statusRef.current;
           const prevStarted = startedAtRef.current;
           setStatus(nextStatus);
@@ -266,7 +285,14 @@ export default function OnlineDuelGame({ config, onCoinsEarned }) {
               setOppBoard(makeEmptyBoard(rows, cols));
             }
           }
-          setTotalSafe(rows * cols - mines);
+          const count = msg.config?.mines ?? mines;
+          setActualMines(count);
+          setFlagsDisabled(Boolean(msg.config?.no_flags));
+          setTotalSafe(rows * cols - count);
+          if (Number.isFinite(msg.your_lives)) setLives(msg.your_lives);
+          if (Number.isFinite(msg.your_safe)) setSafe(msg.your_safe);
+          if (Number.isFinite(msg.opp_lives)) setOppLives(msg.opp_lives);
+          if (Number.isFinite(msg.opp_safe)) setOppSafe(msg.opp_safe);
           if (msg.status === 'playing') {
             setRematchWaiting(false);
             setRematchVoted(false);
@@ -286,12 +312,15 @@ export default function OnlineDuelGame({ config, onCoinsEarned }) {
           if (who === playerName) {
             try {
               const changes = Array.isArray(msg.changes) ? msg.changes : [];
-              const hasExplosion = changes.some((ch) => ch && ch.revealed && ch.mine && ch.exploded);
-              const hasLifeLost = typeof msg.lives === 'number' && msg.lives < lives;
+              const exploded = changes.find((ch) => ch && ch.revealed && ch.mine && ch.exploded);
+              const hasLifeLost = typeof msg.lives === 'number' && msg.lives < livesRef.current;
               const hasReveal = changes.some((ch) => ch && ch.revealed && !ch.mine);
               const hasFlag = changes.some((ch) => ch && ch.flagged === true);
               const hasUnflag = changes.some((ch) => ch && ch.flagged === false);
-              if (hasExplosion) {
+              if (exploded) {
+                const target = document.querySelector(`[data-testid="grid-cell-${exploded.r}-${exploded.c}"]`);
+                const rect = target?.getBoundingClientRect();
+                setExplosionFx({ x: rect ? rect.left + rect.width / 2 : window.innerWidth / 2, y: rect ? rect.top + rect.height / 2 : window.innerHeight / 2, id: Date.now() });
                 try { sfx.explosion(); } catch {}
                 if (hasLifeLost) {
                   try { sfx.lifeLost(); } catch {}
@@ -309,14 +338,9 @@ export default function OnlineDuelGame({ config, onCoinsEarned }) {
             if (typeof msg.safe === 'number') setSafe(msg.safe);
             if (typeof msg.total_safe === 'number') setTotalSafe(msg.total_safe);
             if (msg.done && !finishedRef.current) {
-              try {
-                const iWon = !!msg.won;
-                recordDailyProgress({ played: 1, won: iWon ? 1 : 0, lost: iWon ? 0 : 1, flags: 0, safe: Number(msg.safe || 0), timeSeconds: Number(msg.time_seconds || timer || 0), livesRemaining: lives, livesTotal: livesTotal, mode });
-              } catch {}
               finishedRef.current = true;
               setStatus(msg.won ? 'won' : 'lost');
               stopTimer();
-              setTimeout(() => setModalOpen(true), 700);
             }
           } else {
             setOppBoard((b) => applyChanges(b, msg.changes));
@@ -325,21 +349,28 @@ export default function OnlineDuelGame({ config, onCoinsEarned }) {
           }
         }
 
-        if (msg.type === 'duel_over') {
+        if (msg.type === 'duel_over' || (msg.type === 'init' && (msg.game_id || msg.game_ids?.[playerName]))) {
           setWinner(msg.winner);
-          const iWon = msg.winner && msg.winner === playerName;
-          if (!finishedRef.current) {
-            try {
-              recordDailyProgress({ played: 1, won: iWon ? 1 : 0, lost: iWon ? 0 : 1, flags: 0, safe: safe, timeSeconds: timer, livesRemaining: lives, livesTotal: livesTotal, mode });
-            } catch {}
-            finishedRef.current = true;
-          }
+          const iWon = msg.winner === playerName;
+          finishedRef.current = true;
           setResultText(iWon ? t('game.youWon') : t('game.youLost'));
           setStatus(iWon ? 'won' : 'lost');
           stopTimer();
-          setTimeout(() => setModalOpen(true), 600);
+          const details = msg.results?.[playerName];
+          if (details) {
+            if (Number.isFinite(details.score)) setFinalScore(details.score);
+            if (Number.isFinite(details.time_seconds)) setTimer(details.time_seconds);
+            if (Number.isFinite(details.lives_remaining)) setLives(details.lives_remaining);
+            if (Number.isFinite(details.safe_revealed)) setSafe(details.safe_revealed);
+          }
+          const id = msg.game_id || msg.game_ids?.[playerName];
+          if (id) {
+            currentResultId.current = id;
+            setResultId(id);
+          } else {
+            setSettlementError(true);
+          }
         }
-
         if (msg.type === 'rematch_wait') {
           setRematchWaiting(true);
           if (msg.who && msg.who !== playerName) setOppRematchVoted(true);
@@ -347,6 +378,13 @@ export default function OnlineDuelGame({ config, onCoinsEarned }) {
 
         if (msg.type === 'rematch_start') {
           finishedRef.current = false;
+          currentResultId.current = null;
+          setResultId(null);
+          setFinalScore(null);
+          const roundMines = msg.config?.mines ?? mines;
+          setActualMines(roundMines);
+          setTotalSafe(rows * cols - roundMines);
+          setSettlementError(false);
           const sNow = typeof msg.server_now === 'number' ? msg.server_now : null;
           const sStart = typeof msg.started_at === 'number' ? msg.started_at : null;
           if (sNow != null) setServerOffset(sNow - Math.floor(Date.now() / 1000));
@@ -388,11 +426,11 @@ export default function OnlineDuelGame({ config, onCoinsEarned }) {
       wsRef.current?.close?.();
       wsRef.current = null;
     };
-  }, [lobbyCode, playerName, rows, cols, mines, livesTotal, opponent]);
+  }, [lobbyCode, playerName, rows, cols, mines, livesTotal, opponent, startTimer, stopTimer]);
 
   const revealCell = (r, c) => {
     if (status === 'won' || status === 'lost') return;
-    const ready = wsRef.current?.ws?.readyState === WebSocket.OPEN;
+    const ready = wsRef.current?.ws?.readyState === WebSocket.OPEN && roleRef.current != null;
     if (!ready) {
       return;
     }
@@ -401,8 +439,9 @@ export default function OnlineDuelGame({ config, onCoinsEarned }) {
   };
 
   const flagCell = (r, c) => {
+    if (flagsDisabled) return;
     if (status === 'won' || status === 'lost') return;
-    const ready = wsRef.current?.ws?.readyState === WebSocket.OPEN;
+    const ready = wsRef.current?.ws?.readyState === WebSocket.OPEN && roleRef.current != null;
     if (!ready) {
       return;
     }
@@ -410,47 +449,42 @@ export default function OnlineDuelGame({ config, onCoinsEarned }) {
     wsRef.current?.send?.({ type: 'flag', r, c });
   };
 
-  const doSubmit = async () => {
-    if (!playerName) return;
+  const chordCell = (r, c) => {
+    if (status !== 'playing' || roleRef.current == null) return;
+    wsRef.current?.send?.({ type: 'chord', r, c });
+  };
+
+  const doSubmit = useCallback(async () => {
+    const id = resultId;
+    if (!playerName || !id || settledId.current === id || settlingId.current === id) return;
+    settlingId.current = id;
+    setSettlementError(false);
     try {
-      const won = status === 'won';
-      const score = safe; // simple score placeholder for online; backend awards coins/rating by mode
-      const res = await submitScore({
-        player_name: playerName,
-        difficulty,
-        mode,
-        level_id: null,
-        rows,
-        cols,
-        mines,
-        flags: 0,
-        score,
-        time_seconds: timer,
-        safe_revealed: safe,
-        lives_remaining: lives,
-        lives_total: livesTotal,
-        won,
-        lobby_code: lobbyCode || null,
-      });
+      const res = await settleServerGame(id);
+      if (currentResultId.current !== id) return;
+      settledId.current = id;
       const awarded = res.coins_awarded ?? 0;
       setCoinsAwarded(awarded);
       setRatingDelta(res.rating_delta ?? 0);
-      if (Array.isArray(res?.new_unlocked) && res.new_unlocked.length > 0) {
-        setNewUnlocked(res.new_unlocked);
-      }
+      if (Number.isFinite(res.entry?.score)) setFinalScore(res.entry.score);
+      if (Array.isArray(res?.new_unlocked)) setNewUnlocked(res.new_unlocked);
       onCoinsEarned?.(awarded);
-      if (lobbyCode) {
-        try { await submitLobbyResult(lobbyCode, { score, time_seconds: timer, won, lives_remaining: lives }); } catch {}
-      }
       setSubmitted(true);
+      setModalOpen(true);
     } catch {
-      setSubmitted(true);
+      if (currentResultId.current === id) setSettlementError(true);
+    } finally {
+      if (settlingId.current === id) settlingId.current = null;
     }
-  };
+  }, [playerName, resultId, onCoinsEarned]);
+
+  useEffect(() => {
+    if (resultId) void doSubmit();
+  }, [resultId, doSubmit]);
 
   const requestRematch = () => {
     if (rematchVoted) return;
-    const ready = wsRef.current?.ws?.readyState === WebSocket.OPEN;
+    const ready = wsRef.current?.ws?.readyState === WebSocket.OPEN && roleRef.current != null;
     setRematchWaiting(true);
     setRematchVoted(true);
     setRematchSecondsLeft(15);
@@ -493,6 +527,7 @@ export default function OnlineDuelGame({ config, onCoinsEarned }) {
 
   return (
     <div className="min-h-screen w-full relative flex flex-col" data-testid="online-duel-screen" onContextMenu={(e) => e.preventDefault()}>
+      <ExplosionFlash effect={fxDef} point={explosionFx} />
       <AchievementBanner
         items={newUnlocked}
         onDone={() => setNewUnlocked([])}
@@ -510,7 +545,7 @@ export default function OnlineDuelGame({ config, onCoinsEarned }) {
                 {label || 'ONLINE'}
               </div>
               <div className="text-[9px] tracking-[0.3em] uppercase text-slate-500 font-display mt-1">
-                {mode.toUpperCase()} · {rows}×{cols} · {mines} {t('game.minesLower')} · {livesTotal} {t('game.livesLower')}
+                {mode.toUpperCase()} · {rows}×{cols} · {actualMines} {t('game.minesLower')} · {livesTotal} {t('game.livesLower')}
                 {opponent && <> · {t('common.vs')} <span className="neon-coral">{opponent}</span></>}
               </div>
             </div>
@@ -522,8 +557,12 @@ export default function OnlineDuelGame({ config, onCoinsEarned }) {
       </header>
 
       <main className="relative z-10 flex-1 max-w-[1600px] mx-auto w-full px-4 md:px-6 pb-8 flex flex-col gap-4">
-        <StatsBar timer={timer} lives={lives} livesTotal={livesTotal} score={safe} minesLeft={minesLeft} onReset={() => {}} infiniteLives={false} showReset={false} />
+        <StatsBar timer={timer} lives={lives} livesTotal={livesTotal} score={safe} minesLeft={minesLeft} flagMode={flagMode} onToggleFlagMode={flagsDisabled ? undefined : () => setFlagMode(v => !v)} onReset={() => {}} infiniteLives={false} showReset={false} />
 
+        {settlementError && <div role="alert" className="glass-panel rounded-lg p-3 flex items-center justify-between">
+          <span>{t('common.failed')}</span>
+          {resultId && <button className="neon-btn" onClick={doSubmit}>{t('common.continue')}</button>}
+        </div>}
         {wsErrorDisplay && (
           <div className="glass-panel rounded-xl px-5 py-4 border border-[#FF2A6D]/40" data-testid="ws-error">
             <div className="font-mono text-[12px] neon-coral">{wsErrorDisplay}</div>
@@ -559,8 +598,8 @@ export default function OnlineDuelGame({ config, onCoinsEarned }) {
               </div>
               <div style={gridStyle}>
                 {myBoard.map((row, r) => row.map((cell, c) => (
-                  <Cell key={`m-${r}-${c}`} cell={cell} r={r} c={c} onReveal={revealCell} onFlag={flagCell}
-                    disabled={status === 'won' || status === 'lost'} revealDelay={0} mineIcon={mineDef.icon} cellTheme={cellTheme} flagColor={flagDef.color} />
+                  <Cell key={`m-${r}-${c}`} cell={cell} r={r} c={c} onReveal={revealCell} onFlag={flagCell} onChord={chordCell} flagDisabled={flagsDisabled}
+                    disabled={status === 'won' || status === 'lost'} revealDelay={0} mineIcon={mineDef.icon} cellTheme={cellTheme} flagColor={flagDef.color} flagMode={flagMode} />
                 )))}
               </div>
             </div>
@@ -588,7 +627,7 @@ export default function OnlineDuelGame({ config, onCoinsEarned }) {
 
       </main>
 
-      <GameOverModal open={modalOpen} won={status === 'won'} score={safe} time={timer}
+      <GameOverModal open={modalOpen} won={status === 'won'} score={finalScore ?? safe} time={timer}
         livesRemaining={lives} livesTotal={livesTotal} difficulty={difficulty}
         playerName={playerName} onSubmit={doSubmit} flags={0}
         onClose={() => setModalOpen(false)} onNewGame={requestRematch} onExit={onExit}

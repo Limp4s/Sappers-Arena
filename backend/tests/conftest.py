@@ -3,8 +3,11 @@ import os
 import uuid
 import requests
 import pytest
+from urllib.parse import urlsplit
 
-BASE_URL = os.environ["REACT_APP_BACKEND_URL"].rstrip("/")
+BASE_URL = os.environ.get("REACT_APP_BACKEND_URL", "").rstrip("/")
+if not BASE_URL or urlsplit(BASE_URL).hostname not in ("127.0.0.1", "localhost", "::1"):
+    raise pytest.UsageError("Legacy integration tests require an explicit loopback REACT_APP_BACKEND_URL and a dedicated test database.")
 API = f"{BASE_URL}/api"
 
 DEFAULT_PW = "pw12345"
@@ -36,12 +39,11 @@ def http():
 
 @pytest.fixture(scope="session")
 def admin_token(http):
-    # Ensure Limp4 exists with known password. Register first-time; otherwise log in.
-    r = http.post(f"{API}/players/register", json={"nickname": "Limp4", "password": DEFAULT_PW})
-    if r.status_code == 200:
-        return r.json()["token"]
-    if r.status_code == 409:
-        lr = http.post(f"{API}/players/login", json={"nickname": "Limp4", "password": DEFAULT_PW})
-        if lr.status_code == 200:
-            return lr.json()["token"]
-    pytest.skip(f"cannot obtain admin Limp4 session: register={r.status_code} login_pw={DEFAULT_PW}")
+    nick = os.environ.get("SAPPERS_TEST_ADMIN_NICK")
+    password = os.environ.get("SAPPERS_TEST_ADMIN_PASSWORD")
+    if not nick or not password:
+        pytest.skip("Set credentials for a dedicated local test administrator.")
+    response = http.post(f"{API}/players/login", json={"nickname": nick, "password": password}, timeout=15)
+    if response.status_code != 200:
+        pytest.skip("Unable to obtain a session for the dedicated local test administrator.")
+    return response.json()["token"]

@@ -1,10 +1,11 @@
-import React, { useState, useCallback, useEffect, Suspense, lazy } from 'react';
+import React, { useState, useCallback, useEffect, useRef, Suspense, lazy } from 'react';
 import axios from 'axios';
-import "@/App.css";
+import "./App.css";
+import "./components/layout/arenaLayout.css";
 import { HashRouter, Routes, Route } from "react-router-dom";
-import { Heart, Flag, Swords, Sparkles, WifiOff } from 'lucide-react';
-import TabsNav from "@/components/layout/TabsNav";
-import CampaignView from "@/components/views/CampaignView";
+import { WifiOff } from 'lucide-react';
+import TabsNav from "./components/layout/TabsNav";
+import CampaignView from "./components/views/CampaignView";
 import BattlesView from './components/views/BattlesView';
 import CustomView from './components/views/CustomView';
 import ShopView from './components/views/ShopView';
@@ -15,8 +16,10 @@ const MinesweeperGame = lazy(() => import('./components/game/Minesweeper'));
 const OnlineDuelGame = lazy(() => import('./components/game/OnlineDuelGame'));
 import AchievementBanner from './components/ui/AchievementBanner';
 import AuthGate from './components/auth/NicknameGate';
-import { getStoredNickname, isAuthed, isAdmin as getIsAdmin, isAdminNick, fetchMe, getPlayerId, setPlayerId, isOfflineMode, authHeaders } from "@/lib/player";
-import { t } from '@/lib/i18n';
+import { getStoredNickname, isAuthed, fetchMe, getPlayerId, setPlayerId, isOfflineMode, authHeaders, clearSession } from "./lib/player";
+import { t, useLang } from './lib/i18n';
+import { LEVELS } from './lib/levels';
+import { readOnboarding, storeOnboarding, accountKey } from './lib/onboarding';
 
 const DEFAULT_RENDER_BACKEND = 'https://Sappers-Arena-backend.onrender.com';
 const BACKEND_URL = (() => {
@@ -75,14 +78,13 @@ The game is not intended for children under 13. If you believe a child has provi
 Support: limp976@gmail.com`;
 
 function Home() {
-  const [privacyAccepted, setPrivacyAccepted] = useState(() => {
-    try { return localStorage.getItem(PRIVACY_KEY) === '1'; } catch { return false; }
-  });
   const [termsAccepted, setTermsAccepted] = useState(() => {
     try { return localStorage.getItem(TERMS_KEY) === '1'; } catch { return false; }
   });
-  const [onboardingDone, setOnboardingDone] = useState(false);
-  const [onboardingStep, setOnboardingStep] = useState(0);
+  const [onboarding, setOnboarding] = useState(null);
+  const launchedRef = useRef(null);
+  const refreshId = useRef(0);
+  useLang();
   const [tab, setTab] = useState('campaign');
   const [gameConfig, setGameConfig] = useState(null);
   const [infiniteLives, setInfiniteLives] = useState(false);
@@ -91,7 +93,7 @@ function Home() {
     if (isAuthed()) {
       const nick = getStoredNickname();
       const cachedId = getPlayerId(nick);
-      return { nick, isAdmin: getIsAdmin() || isAdminNick(nick), coins: 0, owned_items: [], rating: 1000, player_num: cachedId ?? undefined };
+      return { nick, isAdmin: false, coins: 0, owned_items: [], rating: 500, player_num: cachedId ?? undefined };
     }
     return null;
   });
@@ -102,22 +104,46 @@ function Home() {
     return () => { try { window.removeEventListener('contextmenu', onCtx); } catch {} };
   }, []);
 
+  const account = accountKey(player?.nick);
   const refreshPlayer = useCallback(async () => {
-    if (!player?.nick || !isAuthed()) return;
+    if (!account || !isAuthed()) return;
+    const id = ++refreshId.current;
     try {
       const data = await fetchMe();
-      if (data?.nickname && (data?.player_num != null)) {
+      if (id !== refreshId.current || accountKey(getStoredNickname()) !== account || accountKey(data?.nickname) !== account) return;
+      if (data.player_num != null) {
         try { setPlayerId(data.nickname, data.player_num); } catch {}
       }
-      setPlayer((p) => ({ ...p, ...data, nick: data.nickname, isAdmin: data.is_admin }));
-      // Update onboarding status from server
-      if (data?.onboarding_done !== undefined) {
-        setOnboardingDone(data.onboarding_done);
+      setPlayer((p) => accountKey(p?.nick) === account
+        ? ({ ...p, ...data, nick: data.nickname, isAdmin: data.is_admin })
+        : p);
+      const local = readOnboarding(account);
+      const done = local || data.onboarding_done === true;
+      if (data.onboarding_done === true) storeOnboarding(account);
+      if (done || typeof data.onboarding_done === 'boolean' || isOfflineMode()) {
+        setOnboarding({ account, done });
       }
-    } catch {}
-  }, [player?.nick]);
+      if (local && data.onboarding_done === false && !isOfflineMode()) {
+        axios.post(`${API}/players/onboarding-done`, null, { headers: authHeaders() }).catch(() => {});
+      }
+    } catch (error) {
+      if (id === refreshId.current && accountKey(getStoredNickname()) === account
+          && [401, 403].includes(error?.response?.status)) {
+        clearSession();
+        setPlayer(null);
+      }
+    }
+  }, [account]);
 
-  useEffect(() => { refreshPlayer(); }, [refreshPlayer]);
+  useEffect(() => {
+    launchedRef.current = null;
+    setGameConfig(null);
+    if (account && readOnboarding(account)) setOnboarding({ account, done: true });
+    else if (account && isOfflineMode()) setOnboarding({ account, done: false });
+    else setOnboarding(null);
+    refreshPlayer();
+    return () => { refreshId.current += 1; };
+  }, [account, refreshPlayer]);
 
   useEffect(() => {
     const onUnlocked = (e) => {
@@ -144,8 +170,9 @@ function Home() {
       lives: level.lives, mode: 'campaign', difficulty: 'campaign',
       levelId: level.id, label: `LVL ${String(level.id).padStart(2, '0')}`,
       infiniteLives,
+      tutorial: Number(level.id) === 1 && !readOnboarding(account) && !(onboarding?.account === account && onboarding.done),
     });
-  }, [infiniteLives]);
+  }, [infiniteLives, account, onboarding]);
 
   const startCustomGame = useCallback((cfg) => setGameConfig(cfg), []);
   const startBattle = useCallback((cfg) => setGameConfig(cfg), []);
@@ -156,29 +183,29 @@ function Home() {
   }, [refreshPlayer]);
 
   const handleLogout = useCallback(() => {
+    refreshId.current += 1;
     setPlayer(null);
     setTab('campaign');
   }, []);
 
-  const showOnboarding = !!player && !gameConfig && !onboardingDone;
   const finishOnboarding = useCallback(async () => {
-    // Always mark as done locally first to avoid blocking user on mobile
-    setOnboardingDone(true);
-    setOnboardingStep(0);
-    // Then try to sync with server
-    try {
-      await axios.post(`${API}/players/onboarding-done`, null, { headers: authHeaders() });
-    } catch (e) {
-      console.error('Failed to mark onboarding done on server:', e);
-      // Don't block user if server call fails (especially on mobile)
+    if (!account || accountKey(getStoredNickname()) !== account) return;
+    storeOnboarding(account);
+    setOnboarding({ account, done: true });
+    if (!isOfflineMode()) {
+      try {
+        await axios.post(`${API}/players/onboarding-done`, null, { headers: authHeaders() });
+      } catch {
+        // Local completion is durable; the next player refresh retries synchronization.
+      }
     }
-  }, []);
+  }, [account]);
 
   useEffect(() => {
-    try { setPrivacyAccepted(localStorage.getItem(PRIVACY_KEY) === '1'); } catch { setPrivacyAccepted(false); }
-    try { setTermsAccepted(localStorage.getItem(TERMS_KEY) === '1'); } catch { setTermsAccepted(false); }
-    setOnboardingStep(0);
-  }, [player?.nick]);
+    if (!account || !termsAccepted || gameConfig || onboarding?.account !== account || onboarding.done || launchedRef.current === account) return;
+    launchedRef.current = account;
+    startCampaignLevel(LEVELS[0]);
+  }, [account, termsAccepted, gameConfig, onboarding, startCampaignLevel]);
 
   if (!termsAccepted) {
     return (
@@ -192,7 +219,6 @@ function Home() {
               localStorage.setItem(TERMS_KEY, '1');
               localStorage.setItem(PRIVACY_KEY, '1');
               setTermsAccepted(true);
-              setPrivacyAccepted(true);
             }}
             data-testid="terms-accept-btn"
           >I AGREE</button>
@@ -214,37 +240,26 @@ function Home() {
     }
     return (
       <Suspense fallback={<div className="flex items-center justify-center min-h-screen text-white">Loading...</div>}>
-        <MinesweeperGame config={{ ...gameConfig, player, onExit: exitGame }} onCoinsEarned={refreshPlayer} />
+        <MinesweeperGame config={{ ...gameConfig, player, onExit: exitGame, onTutorialDone: finishOnboarding }} onCoinsEarned={refreshPlayer} />
       </Suspense>
     );
   }
 
   return (
-    <div className="min-h-screen w-full" style={{ minHeight: '100dvh' }}>
+    <div className="arena-shell">
       <AchievementBanner
         items={newUnlocked}
         onDone={() => setNewUnlocked([])}
         textForId={(id) => t(`achievements.items.${id}.title`)}
       />
       {isOfflineMode() && (
-        <div className="fixed top-0 left-0 right-0 bg-yellow-600 text-white text-center py-1 text-sm z-[100] flex items-center justify-center gap-2">
+        <div className="arena-offline-banner">
           <WifiOff size={14} />
-          <span>Offline Mode - Profile and coins saved locally. Achievements and purchases require internet.</span>
+          <span>{t('profile.offline')}</span>
         </div>
       )}
-      <div
-        style={{ height: 25, WebkitAppRegion: 'drag', position: 'sticky', top: 0, zIndex: 50 }}
-      />
       <TabsNav current={tab} onChange={setTab} player={player} />
-      {showOnboarding && (
-        <OnboardingModal
-          step={onboardingStep}
-          onBack={() => setOnboardingStep((s) => Math.max(0, s - 1))}
-          onNext={() => setOnboardingStep((s) => Math.min(3, s + 1))}
-          onSkip={finishOnboarding}
-          onDone={finishOnboarding}
-        />
-      )}
+      <main className="arena-main" id="arena-main">
       {tab === 'campaign' && (
         <CampaignView onStartLevel={startCampaignLevel} isAdmin={player.isAdmin}
           infiniteLives={infiniteLives} onToggleInfiniteLives={() => setInfiniteLives((v) => !v)} />
@@ -261,77 +276,7 @@ function Home() {
       {tab === 'leaderboard' && <LeaderboardView />}
       {tab === 'profile' && <ProfileView player={player} onPlayerUpdate={handlePlayerUpdate} onLogout={handleLogout} />}
       {tab === 'admin' && player.isAdmin && <AdminDashboard />}
-    </div>
-  );
-}
-
-function OnboardingModal({ step, onBack, onNext, onSkip, onDone }) {
-  const STEPS = [
-    {
-      key: 'welcome',
-      title: t('onboarding.welcomeTitle'),
-      icon: <Sparkles size={18} className="neon-cyan" />,
-      body: t('onboarding.welcomeBody'),
-    },
-    {
-      key: 'lives',
-      title: t('onboarding.livesTitle'),
-      icon: <Heart size={18} className="neon-coral" fill="currentColor" />,
-      body: t('onboarding.livesBody'),
-    },
-    {
-      key: 'flags',
-      title: t('onboarding.flagsTitle'),
-      icon: <Flag size={18} className="neon-gold" />,
-      body: t('onboarding.flagsBody'),
-    },
-    {
-      key: 'duels',
-      title: t('onboarding.duelsTitle'),
-      icon: <Swords size={18} className="neon-lime" />,
-      body: t('onboarding.duelsBody'),
-    },
-  ];
-
-  const idx = Math.max(0, Math.min(STEPS.length - 1, Number(step) || 0));
-  const s = STEPS[idx];
-  const isLast = idx === STEPS.length - 1;
-
-  return (
-    <div className="modal-backdrop" data-testid="onboarding-modal">
-      <div className="glass-panel slide-up rounded-2xl p-7 max-w-md w-[92%] relative overflow-hidden">
-        <div className="text-[10px] tracking-[0.3em] uppercase text-slate-400 font-display mb-2">// {t('onboarding.label')}</div>
-        <h2 className="font-display text-xl md:text-2xl font-black tracking-tight neon-cyan mb-3 flex items-center gap-2">
-          {s.icon} {s.title}
-        </h2>
-        <div className="text-xs text-slate-300 font-mono leading-relaxed bg-black/20 border border-white/10 rounded-lg p-4" data-testid={`onboarding-step-${s.key}`}>
-          {s.body}
-        </div>
-
-        <div className="flex items-center justify-between mt-4">
-          <div className="text-[10px] text-slate-500 font-display tracking-[0.2em] uppercase" data-testid="onboarding-progress">
-            {t('onboarding.stepLabel')} {String(idx + 1).padStart(2, '0')} / 04
-          </div>
-          <button className="pill" onClick={onSkip} data-testid="onboarding-skip">{t('onboarding.skip')}</button>
-        </div>
-
-        <div className="flex gap-2 mt-4">
-          <button
-            type="button"
-            className="neon-btn neon-btn-coral flex-1"
-            onClick={onBack}
-            disabled={idx <= 0}
-            data-testid="onboarding-back"
-          >
-            {t('common.back')}
-          </button>
-          {!isLast ? (
-            <button type="button" className="neon-btn flex-1" onClick={onNext} data-testid="onboarding-next">{t('onboarding.next')}</button>
-          ) : (
-            <button type="button" className="neon-btn flex-1" onClick={onDone} data-testid="onboarding-done">{t('onboarding.done')}</button>
-          )}
-        </div>
-      </div>
+      </main>
     </div>
   );
 }

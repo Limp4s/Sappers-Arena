@@ -37,7 +37,6 @@ const ACCOUNT_SCOPED_STORAGE_KEYS = [
   'mg_achievements_v1',
 ];
 const OFFLINE_ADMIN_NICK = 'limp4';
-const OFFLINE_ADMIN_PASSWORD = 'Limon626';
 
 export const ADMIN_NICKS = new Set(['limp4']);
 export const ROOT_ADMIN_NICK = 'limp4';
@@ -146,13 +145,13 @@ const isOnlineToken = (t) => !!t && !(t || '').startsWith('offline-');
 export const isAdmin = () => {
   const nick = getStoredNickname();
   const token = getToken();
-  if ((token || '').startsWith('offline-')) return isAdminNick(nick);
-  return localStorage.getItem(KEY_ADMIN) === '1' || isAdminNick(nick);
+  if (!isOnlineToken(token) || !nick) return false;
+  return localStorage.getItem(KEY_ADMIN) === '1';
 };
 
 export const isOwner = () => {
   const nick = getStoredNickname();
-  return isOwnerNick(nick);
+  return isAdmin() && isOwnerNick(nick);
 };
 
 export const saveSession = (nick, token, admin) => {
@@ -160,7 +159,7 @@ export const saveSession = (nick, token, admin) => {
   if (prevNick && prevNick !== nick) {
     try { ACCOUNT_SCOPED_STORAGE_KEYS.forEach((k) => localStorage.removeItem(k)); } catch {}
   }
-  const normalizedAdmin = isAdminNick(nick) ? true : !!admin;
+  const normalizedAdmin = isOnlineToken(token) && admin === true;
   localStorage.setItem(KEY_NICK, nick);
   localStorage.setItem(KEY_TOKEN, token);
   localStorage.setItem(KEY_ADMIN, normalizedAdmin ? '1' : '0');
@@ -182,7 +181,7 @@ export const validateNickFormat = (nick) => {
   return null;
 };
 export const validatePassword = (pw) => {
-  if (!pw || pw.length < 4) return 'Min 4 characters.';
+  if (!pw || pw.length < 8) return 'Min 8 characters.';
   if (pw.length > 100) return 'Max 100 characters.';
   return null;
 };
@@ -216,7 +215,7 @@ const _makeOfflineToken = (nick) => `offline-${_userKey(nick)}-${Date.now()}`;
 
 const _offlinePlayerDoc = (u) => ({
   nickname: u.nickname,
-  is_admin: !!u.is_admin,
+  is_admin: false,
   id: u.id,
   coins: u.coins ?? 0,
   owned_items: u.owned_items || [],
@@ -252,7 +251,7 @@ export const checkNickAvailable = async (nick) => {
     const users = _loadUsers();
     const valid = !validateNickFormat(nick);
     if (!valid) return { available: false, valid: false };
-    const taken = !!users[key];
+    const taken = !!users[key] || key === OFFLINE_ADMIN_NICK;
     return {
       available: !taken,
       valid: true,
@@ -298,8 +297,7 @@ export const registerNick = async (nick, password) => {
       throw e;
     }
 
-    const wantsOwner = key === OFFLINE_ADMIN_NICK;
-    if (wantsOwner && password !== OFFLINE_ADMIN_PASSWORD) {
+    if (key === OFFLINE_ADMIN_NICK) {
       const e = new Error('Owner callsign is reserved.');
       e.response = { data: { detail: 'Owner callsign is reserved.' } };
       throw e;
@@ -309,26 +307,25 @@ export const registerNick = async (nick, password) => {
     const saltHex = _toHex(salt);
     const pwHash = await _hashPassword(password, saltHex);
 
-    const id = wantsOwner ? 0 : _ensurePlayerId(nick);
+    const id = _ensurePlayerId(nick);
 
     const userDoc = {
       id,
       nickname: nick,
       salt: saltHex,
       password_hash: pwHash,
-      is_admin: wantsOwner,
-      coins: wantsOwner ? 1000 : 0,
+      is_admin: false,
+      coins: 0,
       owned_items: [],
-      rating: wantsOwner ? 1600 : 1000,
+      rating: 500,
       created_at: Date.now(),
     };
     users[key] = userDoc;
     _saveUsers(users);
 
-    return {
-      player: _offlinePlayerDoc(userDoc),
-      token: _makeOfflineToken(nick),
-    };
+    const token = _makeOfflineToken(nick);
+    saveSession(nick, token, false);
+    return { player: _offlinePlayerDoc(userDoc), token };
   }
 };
 
@@ -357,9 +354,9 @@ export const changePassword = async (oldPw, newPw) => {
   try {
     const response = await axios.post(`${API}/players/change-password`, { old_password: oldPw, new_password: newPw }, { headers: authHeaders() });
     
-    // If backend returns a new token, save it
+    // Preserve the last server-confirmed role until /me refreshes it.
     if (response.data?.token) {
-      saveSession(getStoredNickname(), response.data.token);
+      saveSession(getStoredNickname(), response.data.token, isAdmin());
     }
     
     return response.data;
@@ -370,25 +367,23 @@ export const changePassword = async (oldPw, newPw) => {
 };
 
 export const fetchMe = async () => {
-  try {
-    if (!isOnlineToken(getToken())) throw new Error('Not logged in.');
-    return (await axios.get(`${API}/me`, { headers: authHeaders() })).data;
-  } catch {
-    const nick = getStoredNickname();
-    const key = _userKey(nick);
-    const users = _loadUsers();
-    const u = users[key];
-    if (!u) {
-      return { nickname: nick, is_admin: isAdminNick(nick), coins: 0, owned_items: [], rating: 1000 };
+  const token = getToken();
+  if (isOnlineToken(token)) {
+    const data = (await axios.get(`${API}/me`, { headers: authHeaders() })).data;
+    if (data?.nickname && getToken() === token && _userKey(getStoredNickname()) === _userKey(data.nickname)) {
+      localStorage.setItem(KEY_ADMIN, data.is_admin === true ? '1' : '0');
     }
-    return {
-      nickname: u.nickname,
-      is_admin: isAdminNick(u.nickname),
-      coins: u.coins ?? 0,
-      owned_items: u.owned_items || [],
-      rating: u.rating ?? 1000,
-    };
+    return data;
   }
+  // An offline identity is a local practice account only, never an administrator.
+  const nick = getStoredNickname();
+  const user = _loadUsers()[_userKey(nick)];
+  if (!(token || '').startsWith('offline-') || !user || _userKey(nick) === OFFLINE_ADMIN_NICK) {
+    const error = new Error('Not logged in.');
+    error.response = { status: 401 };
+    throw error;
+  }
+  return { ..._offlinePlayerDoc(user), onboarding_done: !!user.onboarding_done };
 };
 
 export const fetchPlayer = async (nick) => {
@@ -403,7 +398,7 @@ export const fetchPlayer = async (nick) => {
       e.response = { data: { detail: 'Player not found.' } };
       throw e;
     }
-    return _offlinePlayerDoc({ ...u, is_admin: isAdminNick(u.nickname) });
+    return _offlinePlayerDoc(u);
   }
 };
 

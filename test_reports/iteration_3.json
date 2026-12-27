@@ -41,7 +41,7 @@
     "backend": "100% (47/47)",
     "frontend": "~95% (all flows pass; only ADMIN SLOT hint visibility for already-registered admin name fails)"
   },
-  "test_credentials": "Admin nickname is 'Limp4' (case-insensitive). Already registered in MongoDB. Non-admin test nicknames generated as TEST_<uuid8> per run.",
+  "test_credentials": "Removed from source control. Use isolated test fixtures.",
   "seed_data_creation": "conftest.py auto-registers TEST_Alpha, TEST_Beta, TEST_S500, TEST_S2500, TEST_S1200, TEST_Camp1, TEST_Camp3, TEST_Cust, TEST_StatsAgent, TEST_X, TEST_V before any test runs (idempotent, ignores 409). test_players_admin.py also ensures 'Limp4' exists and uses unique TEST_<hex8> nicks for one-shot registration tests.",
   "retest_needed": false,
   "main_agent_can_self_test": true,

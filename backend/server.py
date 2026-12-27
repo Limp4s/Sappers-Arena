@@ -1,9 +1,10 @@
-from fastapi import FastAPI, APIRouter, Query, HTTPException, Header, Depends, WebSocket, WebSocketDisconnect, Path as FPath, Response, Request
+from fastapi import FastAPI, APIRouter, Query, HTTPException, Header, Cookie, Depends, WebSocket, WebSocketDisconnect, Path as FPath, Response, Request
 from fastapi.middleware.gzip import GZipMiddleware
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
 from pymongo import ReturnDocument
+from pymongo.errors import DuplicateKeyError
 from bson import ObjectId
 import os, logging, re, random, string, hashlib, secrets
 import certifi
@@ -16,6 +17,22 @@ import asyncio
 import base64
 import json
 import math
+try:
+    from .core.auth import hash_password as _hash_password, verify_password as _verify_password, validate_password as _validate_password, generate_random_password as _generate_random_password, password_needs_upgrade, authenticate_session, create_session
+    from .core.indexes import ensure_indexes
+    from .core.database import mongo_client_options, next_player_num
+    from .services.catalogs import ACHIEVEMENTS, DAILY_QUESTS, DAILY_TZ_OFFSET_HOURS, SHOP_CATALOG, STARTER_COINS
+    from .services.progression import _ach_blank_stats, _ach_get, _ach_should_unlock, _compute_coins, _compute_ranked_duel_rating_delta, _compute_rating_delta, _daily_blank_state, _daily_now_local, _daily_pick_active_quests, _daily_prev_window_key, _daily_quest_progress, _daily_seconds_until_reset, _daily_window_key, _league_for_rating
+except ImportError:
+    from core.auth import hash_password as _hash_password, verify_password as _verify_password, validate_password as _validate_password, generate_random_password as _generate_random_password, password_needs_upgrade, authenticate_session, create_session
+    from core.indexes import ensure_indexes
+    from core.database import mongo_client_options, next_player_num
+    from services.catalogs import ACHIEVEMENTS, DAILY_QUESTS, DAILY_TZ_OFFSET_HOURS, SHOP_CATALOG, STARTER_COINS
+    from services.progression import _ach_blank_stats, _ach_get, _ach_should_unlock, _compute_coins, _compute_ranked_duel_rating_delta, _compute_rating_delta, _daily_blank_state, _daily_now_local, _daily_pick_active_quests, _daily_prev_window_key, _daily_quest_progress, _daily_seconds_until_reset, _daily_window_key, _league_for_rating
+try:
+    from . import game_authority as authority
+except ImportError:
+    import game_authority as authority
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
@@ -28,7 +45,13 @@ BOT_NICK = "BOT"
 
 
 ROOT_DIR = PathlibPath(__file__).parent
-load_dotenv(ROOT_DIR / '.env')
+if not os.environ.get('MONGO_URL') or not os.environ.get('DB_NAME'):
+    load_dotenv(ROOT_DIR / '.env', override=False)
+# Legacy server.env can be loaded explicitly for local development; never select it implicitly.
+if os.environ.get('SAPPERS_ENV_FILE') == 'server.env':
+    load_dotenv(ROOT_DIR / 'server.env', override=False)
+COOKIE_SECURE = os.environ.get('COOKIE_SECURE', 'true').lower() != 'false'
+COOKIE_SAMESITE = 'lax'
 
 
 def _get_cors_origins() -> List[str]:
@@ -50,38 +73,12 @@ def _cors_allow_credentials(origins: List[str]) -> bool:
 
 
 mongo_url = os.environ['MONGO_URL']
-client = AsyncIOMotorClient(mongo_url, tlsCAFile=certifi.where())
+client = AsyncIOMotorClient(mongo_url, **mongo_client_options(mongo_url))
 db = client[os.environ['DB_NAME']]
 
 
 async def _ensure_indexes():
-    """Create MongoDB indexes for better query performance."""
-    try:
-        # Players collection
-        await db.players.create_index("nickname_lower", unique=True)
-        await db.players.create_index([("rating", -1)])
-        await db.players.create_index([("coins", -1)])
-
-        # Leaderboard collection
-        await db.leaderboard.create_index([("mode", 1)])
-        await db.leaderboard.create_index([("player_name", 1)])
-        await db.leaderboard.create_index([("mode", 1), ("won", -1), ("score", -1)])
-
-        # Sessions collection
-        await db.sessions.create_index("token", unique=True)
-        await db.sessions.create_index("nickname")
-
-        # Counters collection
-        await db.counters.create_index("_id", unique=True)
-
-        # Active games collection (for server-side mine generation)
-        await db.active_games.create_index("game_id", unique=True)
-        await db.active_games.create_index("nickname")
-        await db.active_games.create_index("created_at", expireAfterSeconds=3600)  # 1 hour TTL
-
-        logger.info("MongoDB indexes ensured successfully")
-    except Exception as e:
-        logger.warning(f"Failed to ensure indexes: {e}")
+    await ensure_indexes(db)
 
 
 # Rate limiter setup
@@ -130,92 +127,13 @@ def _serialize_cells(cells: set, mines: set, adj: List[List[int]], revealed: set
     return out
 
 NICK_PATTERN = re.compile(r"^[\w\-]{3,20}$", re.UNICODE)
-STARTER_COINS = 100
 
-SHOP_CATALOG = {
-    # mines
-    "mine_skull":      {"price": 400, "category": "mine",      "name": "Skull"},
-    "mine_zap":        {"price": 500, "category": "mine",      "name": "Zap"},
-    "mine_cat":        {"price": 800, "category": "mine",      "name": "Phantom Cat"},
-    "mine_ghost":      {"price": 1000, "category": "mine",     "name": "Ghost"},
-    "mine_flame":      {"price": 1200, "category": "mine",     "name": "Flame"},
-    "mine_radiation":  {"price": 1500, "category": "mine",     "name": "Radiation"},
-    "mine_biohazard":  {"price": 1500, "category": "mine",     "name": "Biohazard"},
-    "mine_crown":      {"price": 5000, "category": "mine",     "name": "Crown"},
-    "mine_gem":        {"price": 4000, "category": "mine",     "name": "Gem"},
-    # cells
-    "cell_gold":       {"price": 900, "category": "cell",      "name": "Gold Grid"},
-    "cell_gold_premium": {"price": 4500, "category": "cell",   "name": "Solid Gold"},
-    "cell_silver":     {"price": 2000, "category": "cell",     "name": "Silver"},
-    "cell_ice_premium": {"price": 4000, "category": "cell",    "name": "Premium Ice"},
-    "cell_fire_premium": {"price": 4000, "category": "cell",   "name": "Premium Flame"},
-    "cell_coral":      {"price": 900, "category": "cell",      "name": "Coral Grid"},
-    "cell_ice":        {"price": 900, "category": "cell",      "name": "Ice Grid"},
-    "cell_retro":      {"price": 1400, "category": "cell",     "name": "Retro Green"},
-    "cell_plasma":     {"price": 2400, "category": "cell",     "name": "Plasma"},
-    "cell_aurora":     {"price": 3000, "category": "cell",     "name": "Aurora"},
-    "cell_sunset":     {"price": 1800, "category": "cell",     "name": "Sunset"},
-    "cell_violet":     {"price": 1900, "category": "cell",     "name": "Violet"},
-    "cell_mono":       {"price": 1600, "category": "cell",     "name": "Monochrome"},
-    "cell_rainbow_premium": {"price": 5000, "category": "cell", "name": "Rainbow"},
-    # explosion FX
-    "fx_gold":         {"price": 600, "category": "explosion", "name": "Gold Burst"},
-    "fx_gold_premium": {"price": 4500, "category": "explosion", "name": "Liquid Gold"},
-    "fx_silver":       {"price": 2000, "category": "explosion", "name": "Silver Burst"},
-    "fx_ice_premium":  {"price": 4000, "category": "explosion", "name": "Premium Ice"},
-    "fx_fire_premium": {"price": 4000, "category": "explosion", "name": "Premium Flame"},
-    "fx_rainbow":      {"price": 1200, "category": "explosion", "name": "Rainbow"},
-    "fx_rainbow_premium": {"price": 5000, "category": "explosion", "name": "Rainbow"},
-    "fx_shockwave":    {"price": 1600, "category": "explosion", "name": "Shockwave"},
-    "fx_void":         {"price": 1800, "category": "explosion", "name": "Void"},
-    "fx_lime":         {"price": 1400, "category": "explosion", "name": "Lime Burst"},
-    "fx_ultraviolet":  {"price": 2400, "category": "explosion", "name": "Ultraviolet"},
-    "fx_ember":        {"price": 2600, "category": "explosion", "name": "Ember"},
-    "fx_aurora":       {"price": 3000, "category": "explosion", "name": "Aurora Wave"},
-
-    # flags
-    "flag_gold":       {"price": 600, "category": "flag", "name": "Gold Flag"},
-    "flag_cyan":       {"price": 900, "category": "flag", "name": "Cyan Flag"},
-    "flag_coral":      {"price": 900, "category": "flag", "name": "Coral Flag"},
-    "flag_ice":        {"price": 900, "category": "flag", "name": "Ice Flag"},
-    "flag_lime":       {"price": 900, "category": "flag", "name": "Lime Flag"},
-    "flag_violet":     {"price": 900, "category": "flag", "name": "Violet Flag"},
-    "flag_silver":     {"price": 2000, "category": "flag", "name": "Silver Flag"},
-    "flag_mono":       {"price": 1200, "category": "flag", "name": "Mono Flag"},
-    "flag_rainbow":    {"price": 2000, "category": "flag", "name": "Rainbow Flag"},
-}
 
 
 # ---------------- Helpers ----------------
 
-def _hash_password(pw: str) -> str:
-    salt = secrets.token_hex(16)
-    h = hashlib.pbkdf2_hmac("sha256", pw.encode(), salt.encode(), 120_000).hex()
-    return f"pbkdf2${salt}${h}"
 
 
-def _verify_password(pw: str, stored: str) -> bool:
-    try:
-        # Try PBKDF2 format first (current standard)
-        if stored.startswith("pbkdf2$"):
-            algo, salt, h = stored.split("$", 2)
-            if algo != "pbkdf2": return False
-            test = hashlib.pbkdf2_hmac("sha256", pw.encode(), salt.encode(), 120_000).hex()
-            return secrets.compare_digest(test, h)
-        
-        # Fallback: try SHA-256 with salt (from broken reset password)
-        if "$" in stored:
-            parts = stored.split("$")
-            if len(parts) == 2:
-                salt, h = parts
-                test = hashlib.sha256(f"{salt}:{pw}".encode()).hexdigest()
-                return secrets.compare_digest(test, h)
-        
-        # Fallback: try simple SHA-256 (very old format)
-        test = hashlib.sha256(pw.encode()).hexdigest()
-        return secrets.compare_digest(test, stored)
-    except Exception:
-        return False
 
 
 def _validate_nick(nick: str) -> str:
@@ -224,11 +142,6 @@ def _validate_nick(nick: str) -> str:
     return nick
 
 
-def _validate_password(pw: str):
-    if not pw or len(pw) < 4:
-        raise HTTPException(status_code=422, detail="Password must be at least 4 characters.")
-    if len(pw) > 100:
-        raise HTTPException(status_code=422, detail="Password too long.")
 
 
 async def _get_player(nick: str):
@@ -236,45 +149,20 @@ async def _get_player(nick: str):
 
 
 async def _next_player_num() -> int:
-    try:
-        doc = await db.counters.find_one_and_update(
-            {"_id": "player_num"},
-            {"$setOnInsert": {"seq": 0}, "$inc": {"seq": 1}},
-            upsert=True,
-            return_document=ReturnDocument.AFTER,
-        )
-        return int((doc or {}).get("seq") or 0)
-    except Exception as e:
-        try:
-            print(f"_next_player_num failed: {e!r}")
-        except Exception:
-            pass
-        try:
-            last = await db.players.find(
-                {"player_num": {"$type": "number", "$lt": 2000000}},
-                {"player_num": 1},
-            ).sort("player_num", -1).limit(1).to_list(length=1)
-            cur = int((last[0] or {}).get("player_num") or 0) if last else 0
-            return max(1, cur + 1)
-        except Exception:
-            return 1
+    return await next_player_num(db)
 
 
 async def _ensure_player_ids(player: dict) -> dict:
     if not player:
         return player
-    patch: Dict[str, Any] = {}
+    nickname = player.get("nickname_lower")
     if not player.get("player_uuid"):
-        patch["player_uuid"] = str(uuid.uuid4())
+        await db.players.update_one({"nickname_lower": nickname, "player_uuid": player.get("player_uuid")},
+                                    {"$set": {"player_uuid": str(uuid.uuid4())}})
     if player.get("player_num") is None:
-        patch["player_num"] = await _next_player_num()
-    if patch:
-        await db.players.update_one(
-            {"nickname_lower": player.get("nickname_lower")},
-            {"$set": patch},
-        )
-        player = {**player, **patch}
-    return player
+        await db.players.update_one({"nickname_lower": nickname, "player_num": None},
+                                    {"$set": {"player_num": await _next_player_num()}})
+    return await _get_player(nickname)
 
 
 def _is_admin_nick(nick: str) -> bool:
@@ -291,6 +179,8 @@ def _sanitize_player(doc: dict) -> dict:
     doc.pop("_id", None)
     doc.pop("nickname_lower", None)
     doc.pop("password_hash", None)
+    for key in ("settled_games", "auth_version", "session_hash", "session_token"):
+        doc.pop(key, None)
     doc.setdefault("player_uuid", None)
     doc.setdefault("player_num", None)
     doc.setdefault("coins", STARTER_COINS)
@@ -298,10 +188,17 @@ def _sanitize_player(doc: dict) -> dict:
     doc.setdefault("rating", 500)
     doc.setdefault("onboarding_done", False)
     try:
-        doc["rating"] = max(0, int(doc.get("rating", 500) or 500))
+        doc["rating"] = max(0, int(doc.get("rating", 500) if doc.get("rating") is not None else 500))
     except Exception:
         doc["rating"] = 500
     return doc
+
+
+def _public_player(doc: dict) -> dict:
+    player = _sanitize_player(doc)
+    public = ("nickname", "player_uuid", "player_num", "is_admin", "rating", "owned_items",
+              "league", "ranked_place", "achievements_stats", "achievements_unlocked")
+    return {key: player[key] for key in public if key in player}
 
 
 def _parse_iso_to_epoch_seconds(v: Optional[str]) -> Optional[int]:
@@ -317,364 +214,38 @@ def _parse_iso_to_epoch_seconds(v: Optional[str]) -> Optional[int]:
 
 
 async def _create_session(nick: str, response: Response) -> str:
-    token = secrets.token_urlsafe(24)
-    await db.sessions.insert_one({
-        "token": token, "nickname": nick,
-        "created_at": datetime.now(timezone.utc).isoformat(),
-    })
-    # Set HttpOnly Secure cookie
-    response.set_cookie(
-        key="session_token",
-        value=token,
-        httponly=True,
-        secure=True,  # Only sent over HTTPS
-        samesite="lax",  # CSRF protection
-        max_age=60 * 60 * 24 * 30,  # 30 days
-    )
-    return token
+    return await create_session(db, nick, response, secure=COOKIE_SECURE, same_site=COOKIE_SAMESITE)
 
 
 async def require_session(
     x_session_token: Optional[str] = Header(default=None, alias="X-Session-Token"),
-    session_token: Optional[str] = None  # Cookie
+    session_token: Optional[str] = Cookie(default=None, alias="session_token"),
 ) -> str:
-    # Check both header and cookie for backward compatibility
     token = x_session_token or session_token
     if not token:
         raise HTTPException(status_code=401, detail="Missing session token.")
-    s = await db.sessions.find_one({"token": token})
-    if not s:
+    nickname = await authenticate_session(db, token)
+    if not nickname:
         raise HTTPException(status_code=401, detail="Invalid or expired session.")
-    return s["nickname"]
+    return nickname
 
 
-def _compute_coins(mode: str, level_id, lives_remaining: int, lives_total: int, time_seconds: int, flags: int, won: bool) -> int:
-    """Always-award coins after campaign games (win or lose)."""
-    if mode == "campaign" and level_id is not None:
-        lvl = int(level_id)
-        lvl_win = int(lvl * 0.6)
-        lvl_lose = int(lvl * 0.2)
-        base_win = (8 + lvl_win + lives_remaining * 3) if won else 0
-        base_lose = (2 + lvl_lose) if not won else 0
-        time_bonus = 0
-        if won and time_seconds > 0:
-            target = max(45, lvl * 6)
-            time_bonus = max(0, (target - time_seconds) // 12)
-        flag_bonus = min(10, flags)
-        return min(50, base_win + base_lose + time_bonus + flag_bonus)
-    # Online duels: keep rewards small (about 3x lower than before), with a hard cap.
-    if mode == "battle_ranked":
-        return min(15, (8 + lives_remaining * 2) if won else 1)
-    if mode == "battle_simple":
-        return min(15, (6 + lives_remaining * 2) if won else 1)
-    if mode == "lobby":
-        return min(15, (5 + lives_remaining * 2) if won else 1)
-    return 0
 
 
-def _compute_rating_delta(mode: str, won: bool, time_seconds: int, lives_remaining: int) -> int:
-    # Kept for backward compatibility (non-lobby ranked runs without lobby_code).
-    if mode != "battle_ranked":
-        return 0
-    if won:
-        return 10
-    return -10
 
 
-def _compute_ranked_duel_rating_delta(
-    *,
-    won: bool,
-    lives_remaining: int,
-    lives_total: int,
-    time_seconds: int,
-    safe_revealed: int,
-    opp_safe_revealed: int,
-    correct_flags: int,
-    opp_correct_flags: int,
-    mines_total: int,
-    opp_time_seconds: Optional[int],
-) -> int:
-    # Winner: up to +50. Loser: at least -10.
-    # Factors: progress (safe cells), correct flags, lives, speed vs opponent, perfect run bonus.
-    lr = max(0, int(lives_remaining or 0))
-    lt = max(1, int(lives_total or 1))
-    sr = max(0, int(safe_revealed or 0))
-    osr = max(0, int(opp_safe_revealed or 0))
-    cf = max(0, int(correct_flags or 0))
-    ocf = max(0, int(opp_correct_flags or 0))
-    mt = max(1, int(mines_total or 1))
-
-    progress_adv = sr - osr
-    flag_adv = cf - ocf
-
-    life_score = int(round((lr / lt) * 6))  # 0..6
-    progress_score = max(-10, min(10, progress_adv // 4))
-    flags_score = max(-10, min(10, flag_adv))
-
-    speed_score = 0
-    if opp_time_seconds is not None:
-        try:
-            dt = int(opp_time_seconds) - int(time_seconds)
-            if dt > 0:
-                speed_score = min(6, dt // 10)
-        except Exception:
-            speed_score = 0
-
-    perfect = (cf >= mt) and (lr >= lt)
-    perfect_speed = (opp_time_seconds is not None) and (speed_score > 0)
-    perfect_bonus = 8 if (perfect and perfect_speed) else (4 if perfect else 0)
-
-    if won:
-        raw = 22 + life_score + max(0, progress_score) + max(0, flags_score) + speed_score + perfect_bonus
-        return int(min(50, max(10, raw)))
-
-    raw_loss = 12 + max(0, -progress_score) + max(0, -flags_score) + max(0, 6 - life_score)
-    loss = int(min(50, max(10, raw_loss)))
-    return -loss
 
 
-DAILY_TZ_OFFSET_HOURS = 2  # UTC+2 windows: 00:00-12:00-00:00
-DAILY_QUESTS = [
-    {"id": "play_1", "type": "gamesPlayed", "target": 1, "rewardCoins": 6},
-    {"id": "play_3", "type": "gamesPlayed", "target": 3, "rewardCoins": 10},
-    {"id": "win_1", "type": "gamesWon", "target": 1, "rewardCoins": 12},
-    {"id": "win_3", "type": "gamesWon", "target": 3, "rewardCoins": 20},
-    {"id": "lose_1", "type": "gamesLost", "target": 1, "rewardCoins": 8},
-    {"id": "lose_3", "type": "gamesLost", "target": 3, "rewardCoins": 14},
-    {"id": "flags_5", "type": "flagsPlaced", "target": 5, "rewardCoins": 6},
-    {"id": "flags_20", "type": "flagsPlaced", "target": 20, "rewardCoins": 10},
-    {"id": "flags_50", "type": "flagsPlaced", "target": 50, "rewardCoins": 18},
-    {"id": "safe_100", "type": "safeRevealed", "target": 100, "rewardCoins": 12},
-    {"id": "safe_250", "type": "safeRevealed", "target": 250, "rewardCoins": 22},
-    {"id": "time_300", "type": "timePlayedSeconds", "target": 300, "rewardCoins": 10},
-    {"id": "time_900", "type": "timePlayedSeconds", "target": 900, "rewardCoins": 20},
-    {"id": "fast_60", "type": "winsUnder60", "target": 1, "rewardCoins": 16},
-    {"id": "fast_30", "type": "winsUnder30", "target": 1, "rewardCoins": 22},
-    {"id": "no_flags", "type": "winsNoFlags", "target": 1, "rewardCoins": 18},
-    {"id": "flawless", "type": "winsFlawless", "target": 1, "rewardCoins": 18},
-    {"id": "one_life", "type": "winsWith1Life", "target": 1, "rewardCoins": 16},
-    {"id": "campaign_1", "type": "campaignWins", "target": 1, "rewardCoins": 12},
-    {"id": "campaign_3", "type": "campaignWins", "target": 3, "rewardCoins": 24},
-]
 
 
-def _daily_pick_active_quests(window_key: str, nickname_lower: str, n: int = 5) -> List[str]:
-    ids = [q.get("id") for q in (DAILY_QUESTS or []) if q.get("id")]
-    ids = [str(x) for x in ids if x]
-    if not ids:
-        return []
-    n = max(1, min(int(n), len(ids)))
-    try:
-        seed = hashlib.sha256(f"{window_key}|{nickname_lower}".encode("utf-8")).digest()
-        rnd = random.Random(int.from_bytes(seed[:8], "big", signed=False))
-        rnd.shuffle(ids)
-    except Exception:
-        pass
-    return ids[:n]
 
 
-ACHIEVEMENTS = [
-    {"id": "games_1", "title": "First Steps", "desc": "Первый шаг сделан. Дальше — больше."},
-    {"id": "games_10", "title": "Getting Warm", "desc": "Разогрелся. Теперь можно и на серьёзных."},
-    {"id": "games_50", "title": "Regular", "desc": "Это уже привычка, да?"},
-    {"id": "games_200", "title": "Veteran", "desc": "Видел всё. И мины, и боль."},
-    {"id": "games_1000", "title": "Marathon", "desc": "Ты здесь живёшь?"},
-    {"id": "wins_1", "title": "First Win", "desc": "Первая победа — самая сладкая."},
-    {"id": "streak_3", "title": "Win Streak 3", "desc": "Пошла серия. Не останавливайся!"},
-    {"id": "streak_5", "title": "Win Streak 5", "desc": "Уверенно. Очень уверенно."},
-    {"id": "streak_10", "title": "Win Streak 10", "desc": "Ты их вообще видишь насквозь?"},
-    {"id": "streak_100", "title": "Win Streak 100", "desc": "Стоп. Ты точно не бот?"},
-    {"id": "flawless_win", "title": "Flawless", "desc": "Чистая работа. Без царапин."},
-
-    {"id": "speed_win_60", "title": "Quick Mind", "desc": "Думал быстро — нажимал ещё быстрее."},
-    {"id": "speed_win_30", "title": "Speedrunner", "desc": "Где ты вообще нашёл время моргнуть?"},
-    {"id": "speed_win_20", "title": "Lightning", "desc": "Молния. Поле даже не поняло, что произошло."},
-    {"id": "speed_win_10", "title": "Speedster", "desc": "Легенда гласит: ты уже закончил до старта."},
-
-    {"id": "flags_1", "title": "First Flag", "desc": "Первый флажок. Начинается паранойя."},
-    {"id": "flags_100", "title": "Flag Master", "desc": "Ты ставишь метки как профессионал."},
-    {"id": "flags_1000", "title": "Flag Legend", "desc": "Флагов больше, чем сомнений. Почти."},
-    {"id": "no_flags_win", "title": "No Flags", "desc": "На чистой интуиции. Или на безумии."},
-
-    {"id": "campaign_1", "title": "Campaign Start", "desc": "Глава 1: 'А что тут сложного?'"},
-    {"id": "campaign_10", "title": "Campaign 10", "desc": "Уже втянулся. Отступать поздно."},
-    {"id": "campaign_half", "title": "Campaign Halfway", "desc": "Экватор пройден. Теперь будет жарче."},
-    {"id": "campaign_complete", "title": "Campaign Complete", "desc": "Финал. И ты выжил. Как?"},
-    {"id": "hard_lesson", "title": "Hard Lesson", "desc": "Одна ошибка и ты ошибса а ой взорвалса!"},
-
-    {"id": "duels_1", "title": "First Duel", "desc": "Добро пожаловать в настоящую мясорубку."},
-    {"id": "duel_wins_1", "title": "Duel Winner", "desc": "Первый раз всегда приятно)"},
-    {"id": "ranked_10", "title": "Ranked Ready", "desc": "Рейтинг — это боль, но ты привык."},
-    {"id": "duel_wins_10", "title": "Rival", "desc": "Тебя уже запомнили. И боятся."},
-    {"id": "duel_wins_50", "title": "Nemesis", "desc": "Если ты в лобби — кто-то уже нервничает."},
-    {"id": "duel_streak_5", "title": "Unstoppable", "desc": "Остановить тебя некому. Пока что."},
-
-    {"id": "rating_600", "title": "Rising", "desc": "Пошёл рост. Дальше — выше."},
-    {"id": "rating_1000", "title": "Skilled", "desc": "Уже не новичок. Совсем."},
-    {"id": "rating_5000", "title": "Pro", "desc": "Профи. Без вопросов."},
-    {"id": "rating_10000", "title": "Elite", "desc": "Элита. Туда просто так не попадают."},
-    {"id": "rating_15000", "title": "Legend", "desc": "Легенда. Живая. Опасная."},
-
-    {"id": "coins_balance_10000", "title": "Last Money", "desc": "Ты долго копил? Или просто не тратил?"},
-    {"id": "coins_earned_total_10000", "title": "Rich", "desc": "Неплохо поднялся."},
-
-    {"id": "collect_mines_all", "title": "Collector: Mines", "desc": "Собери все скины мин."},
-    {"id": "collect_cells_all", "title": "Collector: Cells", "desc": "Собери все скины клеток."},
-    {"id": "collect_fx_all", "title": "Collector: FX", "desc": "Собери все эффекты взрыва."},
-    {"id": "collect_flags_all", "title": "Collector: Flags", "desc": "Собери все скины флажков."},
-    {"id": "collect_shop_all", "title": "Shop Completion", "desc": "Купи всё в магазине."},
-
-    {"id": "daily_claim_1", "title": "Daily Claimer", "desc": "Забрать награду — святое."},
-    {"id": "daily_streak_5", "title": "Daily Streak", "desc": "Дисциплина. Железная. Почти."},
-]
 
 
-def _ach_blank_stats() -> dict:
-    return {
-        "games_played": 0,
-        "games_won": 0,
-        "win_streak": 0,
-        "flags_total": 0,
-        "duels_played": 0,
-        "duels_won": 0,
-        "duel_streak": 0,
-        "ranked_played": 0,
-        "campaign_wins": 0,
-        "campaign_highest_level": 0,
-        "coins_earned_total": 0,
-        "daily_claims": 0,
-        "daily_claim_streak": 0,
-        "daily_claim_last_window": None,
-    }
 
 
-def _ach_get(player: dict) -> tuple[dict, dict]:
-    unlocked = player.get("achievements_unlocked")
-    if not isinstance(unlocked, dict):
-        unlocked = {}
-    stats = player.get("achievements_stats")
-    if not isinstance(stats, dict):
-        stats = _ach_blank_stats()
-    else:
-        base = _ach_blank_stats()
-        base.update(stats)
-        stats = base
-    return unlocked, stats
 
 
-def _ach_should_unlock(player_after: dict, payload: Optional[Any] = None, coins_balance_after: Optional[int] = None) -> list[str]:
-    unlocked, st = _ach_get(player_after)
-    ids: list[str] = []
-
-    def add(i: str):
-        if i and not unlocked.get(i):
-            ids.append(i)
-
-    gp = int(st.get("games_played") or 0)
-    gw = int(st.get("games_won") or 0)
-    ws = int(st.get("win_streak") or 0)
-    ft = int(st.get("flags_total") or 0)
-    dw = int(st.get("duels_won") or 0)
-    dp = int(st.get("duels_played") or 0)
-    dstreak = int(st.get("duel_streak") or 0)
-    rp = int(st.get("ranked_played") or 0)
-    cw = int(st.get("campaign_wins") or 0)
-    chl = int(st.get("campaign_highest_level") or 0)
-    ce = int(st.get("coins_earned_total") or 0)
-    rating = int((player_after or {}).get("rating", 500) or 500)
-    if coins_balance_after is None:
-        coins_balance_after = int((player_after or {}).get("coins", 0) or 0)
-
-    if gp >= 1: add("games_1")
-    if gp >= 10: add("games_10")
-    if gp >= 50: add("games_50")
-    if gp >= 200: add("games_200")
-    if gp >= 1000: add("games_1000")
-    if gw >= 1: add("wins_1")
-
-    if ws >= 3: add("streak_3")
-    if ws >= 5: add("streak_5")
-    if ws >= 10: add("streak_10")
-    if ws >= 100: add("streak_100")
-
-    if ft >= 1: add("flags_1")
-    if ft >= 100: add("flags_100")
-    if ft >= 1000: add("flags_1000")
-
-    if dp >= 1: add("duels_1")
-    if dw >= 1: add("duel_wins_1")
-    if dw >= 10: add("duel_wins_10")
-    if dw >= 50: add("duel_wins_50")
-    if dstreak >= 5: add("duel_streak_5")
-    if rp >= 10: add("ranked_10")
-
-    if chl >= 1: add("campaign_1")
-    if chl >= 10: add("campaign_10")
-    if chl >= 100: add("campaign_half")
-    if chl >= 200: add("campaign_complete")
-
-    if rating >= 600: add("rating_600")
-    if rating >= 1000: add("rating_1000")
-    if rating >= 5000: add("rating_5000")
-    if rating >= 10000: add("rating_10000")
-    if rating >= 15000: add("rating_15000")
-
-    if ce >= 10000: add("coins_earned_total_10000")
-    if int(coins_balance_after or 0) >= 10000: add("coins_balance_10000")
-
-    try:
-        owned = set([str(x) for x in (player_after.get("owned_items") or []) if x])
-        owned |= {"mine_default", "cell_default", "fx_default", "flag_default"}
-
-        def _cat_ids(cat: str) -> set[str]:
-            return set([k for k, v in (SHOP_CATALOG or {}).items() if (v or {}).get("category") == cat])
-
-        if _cat_ids("mine") and _cat_ids("mine").issubset(owned):
-            add("collect_mines_all")
-        if _cat_ids("cell") and _cat_ids("cell").issubset(owned):
-            add("collect_cells_all")
-        if _cat_ids("explosion") and _cat_ids("explosion").issubset(owned):
-            add("collect_fx_all")
-        if _cat_ids("flag") and _cat_ids("flag").issubset(owned):
-            add("collect_flags_all")
-
-        all_shop = set([k for k in (SHOP_CATALOG or {}).keys() if k])
-        if all_shop and all_shop.issubset(owned):
-            add("collect_shop_all")
-    except Exception:
-        pass
-
-    dc = int(st.get("daily_claims") or 0)
-    dcs = int(st.get("daily_claim_streak") or 0)
-    if dc >= 1: add("daily_claim_1")
-    if dcs >= 5: add("daily_streak_5")
-
-    if payload is not None:
-        try:
-            won = bool(payload.won)
-            if won:
-                ts = int(payload.time_seconds or 0)
-                if ts > 0 and ts < 60: add("speed_win_60")
-                if ts > 0 and ts < 30: add("speed_win_30")
-                if ts > 0 and ts < 20: add("speed_win_20")
-                if ts > 0 and ts < 10: add("speed_win_10")
-
-                lr = int(payload.lives_remaining or 0)
-                lt = int(payload.lives_total or 1)
-                if lt > 0 and lr >= lt:
-                    add("flawless_win")
-
-                if int(payload.flags or 0) <= 0:
-                    add("no_flags_win")
-
-                if payload.mode == "campaign":
-                    lvl = payload.level_id
-                    if lvl is not None and int(lvl) >= 150 and lr == 1:
-                        add("hard_lesson")
-        except Exception:
-            pass
-
-    return list(dict.fromkeys(ids))
 
 
 async def _ach_recheck_and_persist(nick: str):
@@ -700,116 +271,52 @@ async def _ach_recheck_and_persist(nick: str):
         return
 
 
-def _daily_now_local() -> datetime:
-    return datetime.now(timezone.utc) + timedelta(hours=DAILY_TZ_OFFSET_HOURS)
 
 
-def _daily_window_key(now_local: Optional[datetime] = None) -> str:
-    d = now_local or _daily_now_local()
-    w = 0 if d.hour < 12 else 1
-    return f"{d.year:04d}-{d.month:02d}-{d.day:02d}-{w}"
 
 
-def _daily_seconds_until_reset(now_local: Optional[datetime] = None) -> int:
-    d = now_local or _daily_now_local()
-    next_hour = 12 if d.hour < 12 else 24
-    if next_hour == 24:
-        nxt = datetime(d.year, d.month, d.day, 0, 0, 0, tzinfo=d.tzinfo) + timedelta(days=1)
-    else:
-        nxt = datetime(d.year, d.month, d.day, 12, 0, 0, tzinfo=d.tzinfo)
-    return max(0, int((nxt - d).total_seconds()))
 
 
-def _daily_blank_state(window_key: str) -> dict:
-    return {
-        "daily_window": window_key,
-        "daily_active": [],
-        "daily_progress": {
-            "gamesPlayed": 0,
-            "gamesWon": 0,
-            "gamesLost": 0,
-            "flagsPlaced": 0,
-            "safeRevealed": 0,
-            "timePlayedSeconds": 0,
-            "winsUnder60": 0,
-            "winsUnder30": 0,
-            "winsNoFlags": 0,
-            "winsFlawless": 0,
-            "winsWith1Life": 0,
-            "campaignWins": 0,
-        },
-        "daily_claimed": {},
-    }
 
 
-def _daily_prev_window_key(window_key: str) -> Optional[str]:
-    try:
-        parts = str(window_key).split("-")
-    except Exception:
-        parts = None
-    if not parts or len(parts) != 4:
-        return None
-    try:
-        y = int(parts[0])
-        m = int(parts[1])
-        d = int(parts[2])
-        w = int(parts[3])
-    except Exception:
-        return None
-    try:
-        if w == 1:
-            return f"{y:04d}-{m:02d}-{d:02d}-0"
-        dt = datetime(y, m, d, 0, 0, 0, tzinfo=timezone.utc) - timedelta(days=1)
-        return f"{dt.year:04d}-{dt.month:02d}-{dt.day:02d}-1"
-    except Exception:
-        return None
 
 
 async def _ensure_daily_window(player: dict) -> dict:
-    now_local = _daily_now_local()
-    wk = _daily_window_key(now_local)
     if not player:
         return player
-    if player.get("daily_window") != wk:
+    wk = _daily_window_key()
+    nickname = player.get("nickname_lower")
+    for _ in range(3):
+        if player.get("daily_window") == wk:
+            break
         patch = _daily_blank_state(wk)
-        try:
-            patch["daily_active"] = _daily_pick_active_quests(wk, str(player.get("nickname_lower") or "").lower(), 5)
-        except Exception:
-            patch["daily_active"] = []
-        await db.players.update_one(
-            {"nickname_lower": player.get("nickname_lower")},
+        patch["daily_active"] = _daily_pick_active_quests(wk, nickname or "", 5)
+        result = await db.players.update_one(
+            {"nickname_lower": nickname, "daily_window": player.get("daily_window")},
             {"$set": patch},
         )
-        player = {**player, **patch}
+        if result.matched_count:
+            player = {**player, **patch}
+            break
+        player = await _get_player(nickname)
+        if not player:
+            raise HTTPException(status_code=404, detail="Player not found.")
+    if player.get("daily_window") != wk:
+        raise HTTPException(status_code=409, detail="Daily window changed; refresh and retry.")
     if not isinstance(player.get("daily_progress"), dict):
         player["daily_progress"] = _daily_blank_state(wk)["daily_progress"]
     if not isinstance(player.get("daily_claimed"), dict):
         player["daily_claimed"] = {}
     if not isinstance(player.get("daily_active"), list) or not player.get("daily_active"):
-        try:
-            active = _daily_pick_active_quests(wk, str(player.get("nickname_lower") or "").lower(), 5)
-        except Exception:
-            active = []
-        try:
-            await db.players.update_one(
-                {"nickname_lower": player.get("nickname_lower")},
-                {"$set": {"daily_active": active}},
-            )
-        except Exception:
-            pass
+        active = _daily_pick_active_quests(wk, nickname or "", 5)
+        await db.players.update_one(
+            {"nickname_lower": nickname, "daily_window": wk, "daily_active": player.get("daily_active")},
+            {"$set": {"daily_active": active}},
+        )
         player["daily_active"] = active
     return player
 
 
-def _daily_quest_progress(state: dict, quest: dict) -> dict:
-    st = state or {}
-    q = quest or {}
-    prog = st.get("daily_progress") or {}
-    cur = int(prog.get(q.get("type"), 0) or 0)
-    target = max(1, int(q.get("target", 1) or 1))
-    done = cur >= target
-    claimed = bool((st.get("daily_claimed") or {}).get(q.get("id")))
-    return {"cur": cur, "target": target, "done": done, "claimed": claimed}
 
 
 # ---------------- Models ----------------
@@ -876,7 +383,7 @@ class GameClickRequest(BaseModel):
 
 class RegisterRequest(BaseModel):
     nickname: str = Field(..., min_length=3, max_length=20)
-    password: str = Field(..., min_length=4, max_length=100)
+    password: str = Field(..., min_length=8, max_length=100)
 
 
 class LoginRequest(BaseModel):
@@ -886,7 +393,7 @@ class LoginRequest(BaseModel):
 
 class ChangePasswordRequest(BaseModel):
     old_password: str = Field(..., min_length=1, max_length=100)
-    new_password: str = Field(..., min_length=4, max_length=100)
+    new_password: str = Field(..., min_length=8, max_length=100)
 
 
 class PurchaseRequest(BaseModel):
@@ -966,62 +473,12 @@ def _merge_campaign_entry(prev: Optional[dict], incoming: dict) -> dict:
 
 
 @api_router.post("/campaign/level_result")
-async def submit_campaign_level_result(payload: CampaignLevelResultRequest, nick: str = Depends(require_session)):
-    player = await _get_player(nick)
-    if not player:
-        # Backward compatibility for legacy docs that may not have nickname_lower.
-        legacy = await db.players.find_one({"nickname": nick}, {"_id": 0})
-        if legacy:
-            await db.players.update_one(
-                {"nickname": nick},
-                {"$set": {"nickname_lower": (nick or "").lower()}},
-            )
-            player = legacy
-    if not player:
-        raise HTTPException(status_code=404, detail="Player not found.")
-
-    progress = dict(player.get("campaign_progress") or {})
-    key = str(int(payload.level_id))
-    incoming = {
-        "stars": int(payload.stars or 0),
-        "bestScore": int(payload.bestScore or 0),
-        "bestTime": (int(payload.bestTime) if payload.bestTime is not None else None),
-        "completed": bool(payload.completed),
-    }
-    progress[key] = _merge_campaign_entry(progress.get(key), incoming)
-
-    await db.players.update_one(
-        {"nickname_lower": (nick or "").lower()},
-        {"$set": {"campaign_progress": progress}},
-    )
-
-    # Achievements may depend on campaign progress / wins; re-check unlocks.
-    updated0 = await _get_player(nick)
-    if not updated0:
-        return {"ok": True, "progress": progress, "new_unlocked": []}
-    unlocked, st = _ach_get(updated0)
-    next_st = dict(st)
-    if payload.completed and payload.won:
-        next_st["campaign_wins"] = int(next_st.get("campaign_wins") or 0) + 1
-        # Track highest campaign level reached
-        lvl = int(payload.level_id)
-        current_highest = int(next_st.get("campaign_highest_level") or 0)
-        if lvl > current_highest:
-            next_st["campaign_highest_level"] = lvl
-    player_after = {**updated0, "achievements_unlocked": unlocked, "achievements_stats": next_st}
-    to_unlock = _ach_should_unlock(player_after, payload=payload, coins_balance_after=int(updated0.get("coins") or 0))
-    new_unlocked = list(to_unlock or [])
-    set_doc: Dict[str, Any] = {"achievements_stats": next_st}
-    if new_unlocked:
-        ts = int(datetime.now(timezone.utc).timestamp() * 1000)
-        for aid in new_unlocked:
-            set_doc[f"achievements_unlocked.{aid}"] = ts
-    await db.players.update_one(
-        {"nickname_lower": (nick or "").lower()},
-        {"$set": set_doc},
-    )
-    return {"ok": True, "progress": progress, "new_unlocked": new_unlocked}
-
+async def submit_campaign_level_result(payload: authority.FinishGame, nick: str = Depends(require_session)):
+    game = await authority.verified_game(db, nick, payload.game_id)
+    if game.get("mode") != "campaign":
+        raise HTTPException(400, "Not a campaign game")
+    result = await _settle_verified_game(nick, payload.game_id)
+    return result
 
 # --- Auth / Players ---
 
@@ -1062,7 +519,10 @@ async def register_player(request: Request, payload: RegisterRequest, response: 
         "created_at": datetime.now(timezone.utc).isoformat(),
         "onboarding_done": False,
     }
-    await db.players.insert_one(doc)
+    try:
+        await db.players.insert_one(doc)
+    except DuplicateKeyError:
+        raise HTTPException(status_code=409, detail="Nickname already taken.")
     token = await _create_session(nick, response)
     return {"player": _sanitize_player(doc), "token": token}
 
@@ -1073,33 +533,16 @@ async def login_player(request: Request, payload: LoginRequest, response: Respon
     player = await _get_player(payload.nickname)
     if not player:
         raise HTTPException(status_code=401, detail="Invalid credentials.")
-    player = await _ensure_player_ids(player)
     stored = player.get("password_hash")
-    if not stored:
-        # Backward compatibility: older accounts may exist without password hashes.
-        # First successful login sets the password and migrates the account.
-        _validate_password(payload.password)
-        patch = {"password_hash": _hash_password(payload.password)}
-        await db.players.update_one(
-            {"nickname_lower": player["nickname_lower"]},
-            {"$set": patch},
-        )
-        player = await _get_player(payload.nickname)
-        player = await _ensure_player_ids(player)
-        stored = player.get("password_hash")
-        if not stored:
-            raise HTTPException(status_code=500, detail="Failed to initialize account password.")
     if not _verify_password(payload.password, stored):
         raise HTTPException(status_code=401, detail="Invalid credentials.")
-
-    # Automatic migration: if hash is not PBKDF2, migrate to PBKDF2
-    if not stored.startswith("pbkdf2$"):
+    player = await _ensure_player_ids(player)
+    if password_needs_upgrade(stored):
         new_hash = _hash_password(payload.password)
         await db.players.update_one(
-            {"nickname_lower": player["nickname_lower"]},
+            {"nickname_lower": player["nickname_lower"], "password_hash": stored},
             {"$set": {"password_hash": new_hash}}
         )
-
     token = await _create_session(player["nickname"], response)
     return {"player": _sanitize_player(player), "token": token}
 
@@ -1107,14 +550,14 @@ async def login_player(request: Request, payload: LoginRequest, response: Respon
 @api_router.post("/players/logout")
 async def logout_player(
     x_session_token: Optional[str] = Header(default=None, alias="X-Session-Token"),
-    session_token: Optional[str] = None,
+    session_token: Optional[str] = Cookie(default=None, alias="session_token"),
     response: Response = None
 ):
     token = x_session_token or session_token
     if token:
         await db.sessions.delete_one({"token": token})
     if response:
-        response.delete_cookie(key="session_token")
+        response.delete_cookie(key="session_token", httponly=True, secure=COOKIE_SECURE, samesite=COOKIE_SAMESITE)
     return {"ok": True}
 
 
@@ -1153,19 +596,19 @@ async def me(nick: str = Depends(require_session)):
     player = await _ensure_player_ids(player)
     out = _sanitize_player(player)
     try:
-        rating = max(0, int(out.get("rating", 500) or 500))
+        rating = max(0, int(out.get("rating", 500) if out.get("rating") is not None else 500))
         place = (await db.players.count_documents({"rating": {"$gt": rating}})) + 1
         out["league"] = "top500" if (place <= 500 and rating > 10000) else _league_for_rating(rating)
         out["ranked_place"] = int(place) if place <= 500 else None
     except Exception:
-        out["league"] = _league_for_rating(max(0, int(out.get("rating", 500) or 500)))
+        out["league"] = _league_for_rating(max(0, int(out.get("rating", 500) if out.get("rating") is not None else 500)))
         out["ranked_place"] = None
     return out
 
 
 async def _require_admin(nick: str):
     me_player = await _get_player(nick)
-    if not me_player or not me_player.get("is_admin"):
+    if not me_player or me_player.get("is_admin") is not True:
         raise HTTPException(status_code=403, detail="Admin privileges required.")
     return me_player
 
@@ -1175,7 +618,7 @@ async def get_player_public(nickname: str):
     doc = await _get_player(nickname)
     if not doc:
         raise HTTPException(status_code=404, detail="Player not found.")
-    return _sanitize_player(doc)
+    return _public_player(doc)
 
 
 @api_router.get("/players/by-num/{player_num}")
@@ -1187,7 +630,7 @@ async def get_player_by_num(player_num: int = FPath(..., ge=0, le=2000000)):
     if not doc:
         raise HTTPException(status_code=404, detail="Player not found.")
     doc = await _ensure_player_ids(doc)
-    return _sanitize_player(doc)
+    return _public_player(doc)
 
 
 # --- Friends ---
@@ -1367,14 +810,19 @@ async def purchase_item(payload: PurchaseRequest, nick: str = Depends(require_se
     if not item:
         raise HTTPException(status_code=404, detail="Item not found.")
     player = await _get_player(nick)
+    if not player:
+        raise HTTPException(status_code=404, detail="Player not found.")
     if payload.item_id in (player.get("owned_items") or []):
         raise HTTPException(status_code=409, detail="Item already owned.")
     if player.get("coins", 0) < item["price"]:
         raise HTTPException(status_code=402, detail=f"Insufficient coins. Need {item['price']}.")
-    await db.players.update_one(
-        {"nickname_lower": player["nickname_lower"]},
-        {"$inc": {"coins": -item["price"]}, "$push": {"owned_items": payload.item_id}},
+    result = await db.players.update_one(
+        {"nickname_lower": player["nickname_lower"], "coins": {"$gte": item["price"]},
+         "owned_items": {"$ne": payload.item_id}},
+        {"$inc": {"coins": -item["price"]}, "$addToSet": {"owned_items": payload.item_id}},
     )
+    if not result.matched_count:
+        raise HTTPException(status_code=409, detail="Purchase changed; refresh and try again.")
     await _ach_recheck_and_persist(nick)
     updated = await _get_player(nick)
     return {"ok": True, "item_id": payload.item_id, "player": _sanitize_player(updated)}
@@ -1384,195 +832,15 @@ async def purchase_item(payload: PurchaseRequest, nick: str = Depends(require_se
 
 @api_router.post("/leaderboard")
 @limiter.limit("10/second")
-async def submit_score(request: Request, payload: ScoreCreate, nick: str = Depends(require_session)):
-    if payload.player_name.lower() != nick.lower():
-        raise HTTPException(status_code=403, detail="Player mismatch with session.")
-    player = await _get_player(nick)
-    if not player:
-        raise HTTPException(status_code=403, detail="Player not registered.")
+async def submit_score(request: Request, payload: authority.FinishGame, nick: str = Depends(require_session)):
+    return await _settle_verified_game(nick, payload.game_id)
 
-    # Anti-bot protection: minimum time required to complete a level
-    # Based on grid size - minimum reasonable time to click all cells
-    rows = int(payload.rows or 10)
-    cols = int(payload.cols or 10)
-    mines = int(payload.mines or 10)
-    total_cells = rows * cols
-    safe_cells = total_cells - mines
-    
-    # Minimum time: at least 0.1 seconds per safe cell (human reaction time)
-    min_time_seconds = max(1, safe_cells * 0.1)
-    
-    if payload.won and payload.time_seconds < min_time_seconds:
-        raise HTTPException(
-            status_code=400, 
-            detail=f"Completion time too fast. Minimum: {min_time_seconds:.1f}s for this grid size."
-        )
 
-    player = await _ensure_daily_window(player)
-    entry = Score(**payload.model_dump())
-    entry.coins_awarded = _compute_coins(
-        payload.mode, payload.level_id, payload.lives_remaining,
-        payload.lives_total, payload.time_seconds, payload.flags, payload.won,
-    )
-    rating_delta = _compute_rating_delta(payload.mode, payload.won, payload.time_seconds, payload.lives_remaining)
-    # Ranked duels: performance-based rating change using server-side duel state.
-    if payload.mode == "battle_ranked" and payload.lobby_code:
-        try:
-            code = (payload.lobby_code or "").upper()
-            lobby = await db.lobbies.find_one({"code": code}, {"_id": 0, "host": 1, "guest": 1, "host_result": 1, "guest_result": 1, "config": 1})
-            game = ACTIVE_GAMES.get(code)
-            if lobby and game and nick in game.players:
-                other = (lobby.get("guest") if nick == lobby.get("host") else lobby.get("host"))
-                opp_res = None
-                if other == lobby.get("host"):
-                    opp_res = lobby.get("host_result")
-                elif other == lobby.get("guest"):
-                    opp_res = lobby.get("guest_result")
-
-                p = game.players.get(nick)
-                op = game.players.get(other) if other else None
-                correct_flags = len(set(p.flags) & set(p.mines)) if p else 0
-                opp_correct_flags = len(set(op.flags) & set(op.mines)) if op else 0
-                safe_revealed = p.safe_revealed() if p else 0
-                opp_safe_revealed = op.safe_revealed() if op else 0
-
-                opp_time = None
-                if isinstance(opp_res, dict):
-                    opp_time = opp_res.get("time_seconds")
-
-                mines_total = len(p.mines) if p else int((lobby.get("config") or {}).get("mines") or 1)
-
-                rating_delta = _compute_ranked_duel_rating_delta(
-                    won=bool(payload.won),
-                    lives_remaining=int(payload.lives_remaining or 0),
-                    lives_total=int(payload.lives_total or 1),
-                    time_seconds=int(payload.time_seconds or 0),
-                    safe_revealed=int(safe_revealed),
-                    opp_safe_revealed=int(opp_safe_revealed),
-                    correct_flags=int(correct_flags),
-                    opp_correct_flags=int(opp_correct_flags),
-                    mines_total=int(mines_total),
-                    opp_time_seconds=(int(opp_time) if opp_time is not None else None),
-                )
-        except Exception:
-            pass
-    await db.leaderboard.insert_one(entry.model_dump())
-
-    # Update daily progress (UTC+2 12-hour windows)
-    try:
-        won = bool(payload.won)
-        lost = not won
-        ts = int(payload.time_seconds or 0)
-        flags = int(payload.flags or 0)
-        lr = int(payload.lives_remaining or 0)
-        lt = int(payload.lives_total or 1)
-
-        inc: Dict[str, int] = {
-            "daily_progress.gamesPlayed": 1,
-            "daily_progress.gamesWon": 1 if won else 0,
-            "daily_progress.gamesLost": 1 if lost else 0,
-            "daily_progress.flagsPlaced": flags,
-            "daily_progress.timePlayedSeconds": max(0, ts),
-            "daily_progress.winsUnder60": 1 if (won and ts > 0 and ts < 60) else 0,
-            "daily_progress.winsUnder30": 1 if (won and ts > 0 and ts < 30) else 0,
-            "daily_progress.winsNoFlags": 1 if (won and flags <= 0) else 0,
-            "daily_progress.winsFlawless": 1 if (won and lt > 0 and lr >= lt) else 0,
-            "daily_progress.winsWith1Life": 1 if (won and lr == 1) else 0,
-            "daily_progress.campaignWins": 1 if (won and str(payload.mode or "") == "campaign") else 0,
-        }
-        if payload.safe_revealed is not None:
-            inc["daily_progress.safeRevealed"] = int(payload.safe_revealed or 0)
-        else:
-            inc["daily_progress.safeRevealed"] = 0
-        await db.players.update_one(
-            {"nickname_lower": player["nickname_lower"]},
-            {"$inc": inc},
-        )
-    except Exception:
-        pass
-
-    # Update achievements (server-authoritative)
-    new_unlocked: List[str] = []
-    try:
-        unlocked, st = _ach_get(player)
-        won = bool(payload.won)
-
-        mode = str(payload.mode or "")
-        is_duel = mode in ("battle_simple", "battle_ranked", "lobby")
-
-        next_st = dict(st)
-        next_st["games_played"] = int(next_st.get("games_played") or 0) + 1
-        next_st["games_won"] = int(next_st.get("games_won") or 0) + (1 if won else 0)
-        next_st["win_streak"] = (int(next_st.get("win_streak") or 0) + 1) if won else 0
-        next_st["flags_total"] = int(next_st.get("flags_total") or 0) + int(payload.flags or 0)
-        if is_duel:
-            next_st["duels_played"] = int(next_st.get("duels_played") or 0) + 1
-            next_st["duels_won"] = int(next_st.get("duels_won") or 0) + (1 if won else 0)
-            next_st["duel_streak"] = (int(next_st.get("duel_streak") or 0) + 1) if won else 0
-        if mode == "battle_ranked":
-            next_st["ranked_played"] = int(next_st.get("ranked_played") or 0) + 1
-        if mode == "campaign" and won:
-            next_st["campaign_wins"] = int(next_st.get("campaign_wins") or 0) + 1
-            # Track highest campaign level reached
-            lvl = int(entry.level_id or 0)
-            current_highest = int(next_st.get("campaign_highest_level") or 0)
-            if lvl > current_highest:
-                next_st["campaign_highest_level"] = lvl
-        next_st["coins_earned_total"] = int(next_st.get("coins_earned_total") or 0) + max(0, int(entry.coins_awarded or 0))
-
-        rating_after = max(0, int((player.get("rating") or 500)) + int(rating_delta or 0))
-        coins_after = int((player.get("coins") or 0)) + int(entry.coins_awarded or 0)
-        player_after = {**player, "rating": rating_after, "coins": coins_after, "achievements_unlocked": unlocked, "achievements_stats": next_st}
-        to_unlock = _ach_should_unlock(player_after, payload=payload, coins_balance_after=coins_after)
-
-        new_unlocked = list(to_unlock or [])
-
-        set_doc: Dict[str, Any] = {"achievements_stats": next_st}
-        if to_unlock:
-            ts = int(datetime.now(timezone.utc).timestamp() * 1000)
-            for aid in to_unlock:
-                set_doc[f"achievements_unlocked.{aid}"] = ts
-
-        await db.players.update_one(
-            {"nickname_lower": player["nickname_lower"]},
-            {"$set": set_doc},
-        )
-    except Exception:
-        pass
-    if entry.coins_awarded or rating_delta:
-        await db.players.update_one(
-            {"nickname_lower": player["nickname_lower"]},
-            [
-                {
-                    "$set": {
-                        "coins": {
-                            "$add": [
-                                {"$ifNull": ["$coins", 0]},
-                                int(entry.coins_awarded or 0),
-                            ]
-                        },
-                        "rating": {
-                            "$max": [
-                                0,
-                                {
-                                    "$add": [
-                                        {"$ifNull": ["$rating", 500]},
-                                        int(rating_delta or 0),
-                                    ]
-                                },
-                            ]
-                        },
-                    }
-                }
-            ],
-        )
-    return {
-        "entry": entry.model_dump(),
-        "coins_awarded": entry.coins_awarded,
-        "rating_delta": rating_delta,
-        "new_unlocked": new_unlocked,
-    }
-
+async def _settle_verified_game(nick: str, game_id: str):
+    return await authority.settle_game(db, nick, game_id, score_model=ScoreCreate, entry_model=Score,
+        get_player=_get_player, ensure_daily=_ensure_daily_window, compute_coins=_compute_coins,
+        compute_rating=_compute_rating_delta, compute_ranked_rating=_compute_ranked_duel_rating_delta,
+        ach_get=_ach_get, ach_should_unlock=_ach_should_unlock, merge_campaign=_merge_campaign_entry)
 
 @api_router.get("/daily/state")
 async def get_daily_state(nick: str = Depends(require_session)):
@@ -1628,7 +896,12 @@ async def claim_daily(req: DailyClaimRequest, nick: str = Depends(require_sessio
     update_doc: Dict[str, Any] = {"$set": {f"daily_claimed.{qid}": True}}
     if coins:
         update_doc["$inc"] = {"coins": coins}
-    await db.players.update_one({"nickname_lower": player["nickname_lower"]}, update_doc)
+    result = await db.players.update_one(
+        {"nickname_lower": player["nickname_lower"], "daily_window": player.get("daily_window"),
+         "daily_active": qid, f"daily_claimed.{qid}": {"$ne": True}},
+        update_doc)
+    if not result.matched_count:
+        raise HTTPException(status_code=409, detail="Quest already claimed or window changed.")
 
     # Achievements from daily claim
     new_unlocked: List[str] = []
@@ -1702,7 +975,9 @@ async def get_leaderboard(
     if difficulty: query["difficulty"] = difficulty
     if mode: query["mode"] = mode
     if level_id is not None: query["level_id"] = level_id
-    cursor = db.leaderboard.find(query).sort("score", -1).limit(limit)
+    sort_order = ([("level_id", -1), ("score", -1), ("lives_remaining", -1), ("time_seconds", 1), ("_id", 1)]
+                  if mode == "campaign" else [("score", -1), ("time_seconds", 1), ("_id", 1)])
+    cursor = db.leaderboard.find(query).sort(sort_order).limit(limit)
     rows = await cursor.to_list(length=limit)
     for r in rows:
         try:
@@ -1734,7 +1009,7 @@ async def get_ranked_leaderboard(limit: int = Query(default=20, ge=1, le=500)):
     cursor = db.players.find(
         {"rating": {"$exists": True}},
         {"_id": 0, "nickname_lower": 0, "password_hash": 0},
-    ).sort("rating", -1).limit(fetch_n)
+    ).sort([("rating", -1), ("nickname", 1), ("_id", 1)]).limit(fetch_n)
     rows = await cursor.to_list(length=fetch_n)
     seen = set()
     out = []
@@ -1766,7 +1041,9 @@ async def get_ranked_leaderboard(limit: int = Query(default=20, ge=1, le=500)):
         if key in seen:
             continue
         seen.add(key)
-        out.append(p)
+        row = {key: p.get(key) for key in ("nickname", "player_uuid", "player_num", "rating")}
+        row["league"] = _league_for_rating(p["rating"])
+        out.append(row)
         if len(out) >= int(limit):
             break
     return out
@@ -1775,7 +1052,7 @@ async def get_ranked_leaderboard(limit: int = Query(default=20, ge=1, le=500)):
 @api_router.delete("/leaderboard/{entry_id}")
 async def delete_leaderboard_entry(entry_id: str, nick: str = Depends(require_session)):
     player = await _get_player(nick)
-    if not player or not player.get("is_admin"):
+    if not player or player.get("is_admin") is not True:
         raise HTTPException(status_code=403, detail="Admin privileges required.")
     try:
         oid = ObjectId(entry_id)
@@ -1791,151 +1068,25 @@ async def delete_leaderboard_entry(entry_id: str, nick: str = Depends(require_se
 
 @api_router.post("/game/create")
 @limiter.limit("10/minute")
-async def create_game(request: Request, payload: GameCreateRequest, nick: str = Depends(require_session)):
-    """Create a new game with server-side mine generation for online modes."""
-    if payload.mode not in ["battle_ranked", "battle_simple"]:
-        raise HTTPException(status_code=400, detail="Server-side generation only for online modes")
-    
-    game_id = secrets.token_urlsafe(16)
-    seed = random.randint(0, 2**31 - 1)
-    
-    game_doc = {
-        "game_id": game_id,
-        "nickname": nick,
-        "rows": payload.rows,
-        "cols": payload.cols,
-        "mines": payload.mines,
-        "lives": payload.lives,
-        "mode": payload.mode,
-        "lobby_code": payload.lobby_code,
-        "seed": seed,
-        "mines": [],  # Will be generated on first click
-        "adj": [],  # Will be generated on first click
-        "revealed": [],
-        "flags": [],
-        "started": False,
-        "done": False,
-        "won": False,
-        "created_at": datetime.now(timezone.utc).isoformat(),
-    }
-    
-    await db.active_games.insert_one(game_doc)
-    
-    return {
-        "game_id": game_id,
-        "rows": payload.rows,
-        "cols": payload.cols,
-        "mines": payload.mines,
-        "lives": payload.lives,
-        "seed": seed,
-    }
-
+async def create_game(request: Request, payload: authority.CreateGame, nick: str = Depends(require_session)):
+    return await authority.create_game(db, nick, await _get_player(nick), payload)
 
 @api_router.post("/game/click")
 @limiter.limit("20/second")
-async def game_click(request: Request, payload: GameClickRequest, nick: str = Depends(require_session)):
-    """Process a game click with server-side validation."""
-    game = await db.active_games.find_one({"game_id": payload.game_id})
-    if not game:
-        raise HTTPException(status_code=404, detail="Game not found")
-    if game.get("nickname") != nick:
-        raise HTTPException(status_code=403, detail="Not your game")
-    if game.get("done"):
-        return {"ok": False, "reason": "finished"}
-    
-    rows = game["rows"]
-    cols = game["cols"]
-    mines_count = game["mines"]
-    seed = game["seed"]
-    
-    # Initialize board on first click
-    if not game.get("started"):
-        mines = _place_mines(rows, cols, mines_count, payload.row, payload.col, seed)
-        adj = _adj_counts(rows, cols, mines)
-        await db.active_games.update_one(
-            {"game_id": payload.game_id},
-            {"$set": {"mines": list(mines), "adj": adj, "started": True}}
-        )
-        game["mines"] = mines
-        game["adj"] = adj
-        game["started"] = True
-    else:
-        mines = set(game.get("mines", []))
-        adj = game.get("adj", [])
-    
-    revealed = set(game.get("revealed", []))
-    flags = set(game.get("flags", []))
-    
-    if not (0 <= payload.row < rows and 0 <= payload.col < cols):
-        raise HTTPException(status_code=400, detail="Invalid coordinates")
-    
-    if (payload.row, payload.col) in revealed or (payload.row, payload.col) in flags:
-        return {"ok": False, "reason": "ignored"}
-    
-    if payload.action == "flag":
-        if (payload.row, payload.col) in flags:
-            flags.remove((payload.row, payload.col))
-        else:
-            flags.add((payload.row, payload.col))
-        await db.active_games.update_one(
-            {"game_id": payload.game_id},
-            {"$set": {"flags": list(flags)}}
-        )
-        return {
-            "ok": True,
-            "action": "flag",
-            "row": payload.row,
-            "col": payload.col,
-            "flagged": (payload.row, payload.col) in flags,
-            "flags_count": len(flags),
-        }
-    
-    # Open cell
-    if (payload.row, payload.col) in mines:
-        revealed.add((payload.row, payload.col))
-        lives = game.get("lives", 3) - 1
-        await db.active_games.update_one(
-            {"game_id": payload.game_id},
-            {"$set": {"revealed": list(revealed), "lives": lives}}
-        )
-        if lives <= 0:
-            await db.active_games.update_one(
-                {"game_id": payload.game_id},
-                {"$set": {"done": True, "won": False}}
-            )
-        return {
-            "ok": True,
-            "action": "open",
-            "row": payload.row,
-            "col": payload.col,
-            "is_mine": True,
-            "lives": lives,
-            "done": lives <= 0,
-            "won": False,
-        }
-    
-    # Safe cell - flood fill
-    changed = _flood_reveal(rows, cols, mines, adj, revealed, (payload.row, payload.col))
-    total_safe = rows * cols - mines_count
-    done = len(revealed) >= total_safe
-    
-    await db.active_games.update_one(
-        {"game_id": payload.game_id},
-        {"$set": {"revealed": list(revealed), "done": done, "won": done}}
-    )
-    
-    return {
-        "ok": True,
-        "action": "open",
-        "changes": [
-            {"row": r, "col": c, "adj": adj[r][c] if adj else 0}
-            for (r, c) in changed
-        ],
-        "safe_revealed": len(revealed),
-        "done": done,
-        "won": done,
-    }
+async def game_click(request: Request, payload: authority.ClickGame, nick: str = Depends(require_session)):
+    snapshot = await authority.game_click(db, nick, payload)
+    if snapshot.get("done"):
+        # Persist player reward even if the client disconnects before its finish request.
+        await _settle_verified_game(nick, snapshot["game_id"])
+    return snapshot
 
+
+@api_router.get("/game/{game_id}")
+async def get_game(game_id: str, nick: str = Depends(require_session)):
+    game = await db.active_games.find_one({"game_id": game_id, "owner": nick.lower(), "version": {"$exists": True}, "expires_at": {"$gt": datetime.now(timezone.utc)}})
+    if not game:
+        raise HTTPException(404, "Game not found")
+    return authority.public_snapshot(game)
 
 class AdminPromoteRequest(BaseModel):
     nickname: str = Field(..., min_length=3, max_length=20)
@@ -1952,6 +1103,8 @@ class AdminResetAchievementsRequest(BaseModel):
 @api_router.post("/admin/promote")
 async def promote_to_admin(payload: AdminPromoteRequest, nick: str = Depends(require_session)):
     await _require_admin(nick)
+    if not _is_root_admin(nick):
+        raise HTTPException(status_code=403, detail="Only the root admin can promote admins.")
     target = await _get_player(payload.nickname)
     if not target:
         raise HTTPException(status_code=404, detail="Target player not found.")
@@ -2000,6 +1153,8 @@ async def admin_hide_ranked(payload: AdminHideRankedRequest, nick: str = Depends
     target = await _get_player(payload.nickname)
     if not target:
         raise HTTPException(status_code=404, detail="Player not found.")
+    if _is_admin_nick(target.get("nickname")) or (target.get("is_admin") and not _is_root_admin(nick)):
+        raise HTTPException(status_code=403, detail="Cannot modify protected admin account.")
     rating = int(target.get("rating", 0) or 0)
     await db.players.update_one(
         {"nickname_lower": target["nickname_lower"]},
@@ -2045,6 +1200,8 @@ async def demote_admin(payload: AdminPromoteRequest, nick: str = Depends(require
 @api_router.post("/admin/reindex-player-nums")
 async def admin_reindex_player_nums(limit: int = Query(default=5000, ge=1, le=20000), nick: str = Depends(require_session)):
     await _require_admin(nick)
+    if not _is_root_admin(nick):
+        raise HTTPException(status_code=403, detail="Only the root admin can reindex IDs.")
     players = await db.players.find(
         {},
         {"nickname_lower": 1, "created_at": 1},
@@ -2157,6 +1314,8 @@ async def admin_reset_achievements(payload: AdminResetAchievementsRequest, nick:
     target = await _get_player(payload.nickname)
     if not target:
         raise HTTPException(status_code=404, detail="Player not found.")
+    if _is_admin_nick(target.get("nickname")) or (target.get("is_admin") and not _is_root_admin(nick)):
+        raise HTTPException(status_code=403, detail="Cannot modify protected admin account.")
 
     await db.players.update_one(
         {"nickname_lower": target.get("nickname_lower")},
@@ -2204,10 +1363,6 @@ class AdminResetPasswordRequest(BaseModel):
     nickname: str = Field(..., min_length=3, max_length=20)
 
 
-def _generate_random_password(length: int = 10) -> str:
-    """Generate a random password with letters and digits."""
-    chars = string.ascii_letters + string.digits
-    return ''.join(random.choices(chars, k=length))
 
 
 @api_router.post("/admin/player/reset-password")
@@ -2222,8 +1377,9 @@ async def admin_reset_password(payload: AdminResetPasswordRequest, nick: str = D
     if _is_admin_nick(target.get("nickname")):
         raise HTTPException(status_code=403, detail="Cannot reset the root admin password.")
 
-    # Generate random password
-    new_password = _generate_random_password(random.randint(8, 12))
+    if target.get("is_admin") and not _is_root_admin(nick):
+        raise HTTPException(status_code=403, detail="Cannot reset an admin password.")
+    new_password = _generate_random_password()
 
     # Use standard PBKDF2 hashing (same as main system)
     new_hash = _hash_password(new_password)
@@ -2241,23 +1397,6 @@ async def admin_reset_password(payload: AdminResetPasswordRequest, nick: str = D
     return {"ok": True, "new_password": new_password}
 
 
-@api_router.post("/admin/emergency-fix-limp4")
-async def emergency_fix_limp4():
-    """Emergency endpoint to fix limp4 password to Limon626 (no auth required)."""
-    target = await _get_player("limp4")
-    if not target:
-        raise HTTPException(status_code=404, detail="Root admin not found.")
-    
-    # Force reset limp4 password to Limon626 using PBKDF2
-    new_password = "Limon626"
-    new_hash = _hash_password(new_password)
-    
-    await db.players.update_one(
-        {"nickname_lower": "limp4"},
-        {"$set": {"password_hash": new_hash}}
-    )
-    
-    return {"ok": True, "message": "limp4 password reset to Limon626"}
 
 
 @api_router.get("/admin/stats")
@@ -2269,9 +1408,11 @@ async def admin_get_stats(nick: str = Depends(require_session)):
     total_players = await db.players.count_documents({})
     
     # Count active sessions (approximate online players)
-    active_sessions = await db.sessions.count_documents({
-        "created_at": {"$gte": datetime.now(timezone.utc) - timedelta(minutes=30)}
-    })
+    now = datetime.now(timezone.utc)
+    active_sessions = len(await db.sessions.distinct("nickname", {
+        "last_seen_at": {"$gte": now - timedelta(minutes=30)},
+        "expires_at": {"$gt": now},
+    }))
     
     # Count active lobbies
     active_lobbies = await db.lobbies.count_documents({"status": "waiting"})
@@ -2381,6 +1522,7 @@ def _sanitize_lobby(doc):
     if not doc: return None
     doc = dict(doc)
     doc.pop("_id", None)
+    doc.pop("seed", None)
     return doc
 
 
@@ -2394,21 +1536,6 @@ def _duel_time_limit_seconds(mode: Optional[str]) -> int:
     return DUEL_TIME_LIMIT_SECONDS
 
 
-def _league_for_rating(rating: int) -> str:
-    r = int(rating or 0)
-    if r < 1000:
-        return "wood"
-    if r < 1500:
-        return "stone"
-    if r < 2500:
-        return "bronze"
-    if r < 4500:
-        return "iron"
-    if r < 8500:
-        return "gold"
-    if r <= 10000:
-        return "diamond"
-    return "top"
 
 
 async def _ensure_lobby_playing(code: str) -> Optional[dict]:
@@ -2422,7 +1549,7 @@ async def _ensure_lobby_playing(code: str) -> Optional[dict]:
 
     if lobby.get("status") == "waiting" and lobby.get("guest"):
         await db.lobbies.update_one(
-            {"code": code},
+            {"code": code, "status": "waiting"},
             {"$set": {"status": "playing", "started_at": datetime.now(timezone.utc).isoformat()}},
         )
         lobby = await db.lobbies.find_one({"code": code}, {"_id": 0})
@@ -2589,6 +1716,10 @@ async def _start_bot_if_needed(code: str):
                 res = game.players[pnick].open(rr, cc)
                 if not res.get("ok"):
                     return
+                winner = None
+                if res.get("done") and not game.finished:
+                    winner = pnick if res.get("won") else (game.guest if pnick == game.host else game.host)
+                    _freeze_duel(game, winner)
                 await WS_HUB.broadcast(code, {
                     "type": "player_update",
                     "player": pnick,
@@ -2599,13 +1730,8 @@ async def _start_bot_if_needed(code: str):
                     "done": res.get("done"),
                     "won": res.get("won"),
                 })
-                if res.get("done") and not res.get("won") and not game.finished:
-                    winner = game.guest if pnick == game.host else game.host
-                    game.finished = True
-                    if winner in game.players:
-                        game.players[winner].done = True
-                        game.players[winner].won = True
-                    await WS_HUB.broadcast(code, {"type": "duel_over", "winner": winner})
+                if winner:
+                    await _finish_duel(code, game, winner)
 
             async def _do_flag(pnick: str, rr: int, cc: int):
                 if getattr(game, "no_flags", False):
@@ -2765,6 +1891,13 @@ async def _bot_autofill_after_timeout(code: str, timeout_seconds: int = 15):
 
 @api_router.post("/lobbies")
 async def create_lobby(payload: LobbyCreateRequest, nick: str = Depends(require_session)):
+    if payload.mode not in ("lobby", "lobby_friend", "battle_simple", "battle_ranked"):
+        raise HTTPException(400, "Invalid lobby mode")
+    if payload.mines >= payload.rows * payload.cols:
+        raise HTTPException(400, "Invalid mine count")
+    if payload.mode in ("battle_simple", "battle_ranked"):
+        payload = payload.model_copy(update={"public": True, "rows": 10, "cols": 10, "mines": 20,
+            "lives": 2 if payload.mode == "battle_ranked" else 3, "narc": False, "random_mode": False, "no_flags": False})
     for _ in range(8):
         code = _gen_code()
         if not await db.lobbies.find_one({"code": code}):
@@ -2772,7 +1905,7 @@ async def create_lobby(payload: LobbyCreateRequest, nick: str = Depends(require_
     else:
         raise HTTPException(status_code=500, detail="Could not generate unique code.")
     now_ts = int(datetime.now(timezone.utc).timestamp())
-    seed = secrets.randbits(32)
+    seed = secrets.randbits(63)
     host_rating, _ = await _player_rating_and_last_opponent(nick)
     lobby = {
         "code": code,
@@ -2817,7 +1950,9 @@ async def join_lobby(code: str, nick: str = Depends(require_session)):
         return _sanitize_lobby(lobby)
     if lobby.get("guest") and lobby["guest"] != nick:
         raise HTTPException(status_code=409, detail="Lobby full.")
-    await db.lobbies.update_one({"code": code}, {"$set": {"guest": nick}})
+    joined = await db.lobbies.update_one({"code": code, "status": "waiting", "guest": None}, {"$set": {"guest": nick}})
+    if not joined.modified_count and lobby.get("guest") != nick:
+        raise HTTPException(409, "Lobby full")
     # Auto-start only for PUBLIC matchmaking duels. Friend-code lobbies remain host-started.
     if lobby.get("public"):
         await _ensure_lobby_playing(code)
@@ -2825,12 +1960,14 @@ async def join_lobby(code: str, nick: str = Depends(require_session)):
 
 
 @api_router.get("/lobbies/{code}")
-async def get_lobby(code: str):
+async def get_lobby(code: str, nick: str = Depends(require_session)):
     code = _norm_lobby_code(code)
     lobby = await db.lobbies.find_one({"code": code}, {"_id": 0})
     if not lobby:
         raise HTTPException(status_code=404, detail="Lobby not found.")
-    return lobby
+    if nick not in (lobby.get("host"), lobby.get("guest")):
+        raise HTTPException(403, "Not in this lobby")
+    return _sanitize_lobby(lobby)
 
 
 @api_router.post("/lobbies/{code}/start")
@@ -2863,86 +2000,31 @@ async def submit_lobby_result(code: str, payload: Dict[str, Any], nick: str = De
     code = _norm_lobby_code(code)
     lobby = await db.lobbies.find_one({"code": code})
     if not lobby:
-        raise HTTPException(status_code=404, detail="Lobby not found.")
-    result = {
-        "player": nick,
-        "score": int(payload.get("score", 0)),
-        "time_seconds": int(payload.get("time_seconds", 0)),
-        "won": bool(payload.get("won", False)),
-        "lives_remaining": int(payload.get("lives_remaining", 0)),
-        "submitted_at": datetime.now(timezone.utc).isoformat(),
-    }
-    field = "host_result" if lobby["host"] == nick else "guest_result" if lobby.get("guest") == nick else None
-    if not field:
-        raise HTTPException(status_code=403, detail="You are not in this lobby.")
-    await db.lobbies.update_one({"code": code}, {"$set": {field: result}})
-    updated = await db.lobbies.find_one({"code": code})
-
-    # If playing against BOT, auto-fill the BOT result from server-authoritative game state.
-    try:
-        if updated and (updated.get("host") == BOT_NICK or updated.get("guest") == BOT_NICK):
-            bot_field = "host_result" if updated.get("host") == BOT_NICK else "guest_result"
-            if not updated.get(bot_field):
-                game = ACTIVE_GAMES.get(code)
-                if game:
-                    bot_nick = BOT_NICK
-                    bp = game.players.get(bot_nick)
-                    if bp:
-                        bot_res = {
-                            "player": BOT_NICK,
-                            "score": int(bp.safe_revealed() or 0),
-                            "time_seconds": int(payload.get("time_seconds", 0)),
-                            "won": bool(bp.won),
-                            "lives_remaining": int(bp.lives or 0),
-                            "submitted_at": datetime.now(timezone.utc).isoformat(),
-                        }
-                        await db.lobbies.update_one({"code": code}, {"$set": {bot_field: bot_res}})
-                        updated = await db.lobbies.find_one({"code": code})
-    except Exception:
-        pass
-
-    if updated.get("host_result") and updated.get("guest_result"):
-        await db.lobbies.update_one({"code": code}, {"$set": {"status": "finished"}})
-        try:
-            host = updated.get("host")
-            guest = updated.get("guest")
-            if host and guest:
-                now_ts = int(datetime.now(timezone.utc).timestamp())
-                await db.players.update_one(
-                    {"nickname_lower": str(host).lower()},
-                    {"$set": {"last_opponent": guest, "last_opponent_at": now_ts}},
-                )
-                await db.players.update_one(
-                    {"nickname_lower": str(guest).lower()},
-                    {"$set": {"last_opponent": host, "last_opponent_at": now_ts}},
-                )
-        except Exception:
-            pass
-    return _sanitize_lobby(await db.lobbies.find_one({"code": code}))
-
+        raise HTTPException(404, "Lobby not found")
+    if nick not in (lobby.get("host"), lobby.get("guest")):
+        raise HTTPException(403, "Not in this lobby")
+    if lobby.get("status") != "finished":
+        raise HTTPException(409, "Duel not finished")
+    return _sanitize_lobby(lobby)
 
 @api_router.post("/lobbies/{code}/progress")
 async def report_progress(code: str, payload: Dict[str, Any], nick: str = Depends(require_session)):
-    """Report live progress during a lobby game. Other player can poll."""
     code = _norm_lobby_code(code)
     lobby = await db.lobbies.find_one({"code": code})
     if not lobby:
-        raise HTTPException(status_code=404, detail="Lobby not found.")
+        raise HTTPException(404, "Lobby not found")
     field = "host_progress" if lobby["host"] == nick else "guest_progress" if lobby.get("guest") == nick else None
     if not field:
-        raise HTTPException(status_code=403, detail="Not in lobby.")
-    progress = {
-        "safe_revealed": int(payload.get("safe_revealed") or 0),
-        "total_safe": int(payload.get("total_safe") or 0),
-        "lives": int(payload.get("lives") or 0),
-        "time": int(payload.get("time") or 0),
-        "flags": int(payload.get("flags") or 0),
-        "done": bool(payload.get("done", False)),
-        "updated_at": datetime.now(timezone.utc).isoformat(),
-    }
+        raise HTTPException(403, "Not in this lobby")
+    game = ACTIVE_GAMES.get(code)
+    if not game or nick not in game.players:
+        raise HTTPException(409, "No active server game")
+    p = game.players[nick]
+    progress = {"safe_revealed": p.safe_revealed(), "total_safe": p.total_safe(), "lives": p.lives,
+       "time": max(0, int(datetime.now(timezone.utc).timestamp()) - game.started_at_epoch),
+       "flags": len(p.flags), "done": p.done, "updated_at": datetime.now(timezone.utc).isoformat()}
     await db.lobbies.update_one({"code": code}, {"$set": {field: progress}})
     return {"ok": True}
-
 
 @api_router.post("/matchmaking/find")
 async def matchmaking_find(payload: LobbyCreateRequest, nick: str = Depends(require_session)):
@@ -3005,7 +2087,9 @@ async def matchmaking_find(payload: LobbyCreateRequest, nick: str = Depends(requ
             # Only the last opponent is available right now and cooldown hasn't passed; wait for someone else.
             return await create_lobby(payload, nick)
 
-        await db.lobbies.update_one({"code": best["code"], "guest": None, "status": "waiting"}, {"$set": {"guest": nick}})
+        joined = await db.lobbies.update_one({"code": best["code"], "guest": None, "status": "waiting"}, {"$set": {"guest": nick}})
+        if not joined.modified_count:
+            return await create_lobby(payload, nick)
         await _ensure_lobby_playing(best["code"])
         return _sanitize_lobby(await db.lobbies.find_one({"code": best["code"]}))
 
@@ -3022,8 +2106,8 @@ async def cancel_lobby(code: str, nick: str = Depends(require_session)):
         raise HTTPException(status_code=403, detail="Not in this lobby.")
     if lobby["host"] == nick and lobby["status"] == "waiting":
         await db.lobbies.delete_one({"code": code})
-    elif lobby.get("guest") == nick:
-        await db.lobbies.update_one({"code": code}, {"$set": {"guest": None}})
+    elif lobby.get("guest") == nick and lobby.get("status") == "waiting":
+        await db.lobbies.update_one({"code": code, "status": "waiting", "guest": nick}, {"$set": {"guest": None}})
     return {"ok": True}
 
 
@@ -3042,11 +2126,13 @@ class _WsHub:
         code = _norm_lobby_code(code)
         self._conns.setdefault(code, {})[nick] = ws
 
-    def disconnect(self, code: str, nick: str):
+    def disconnect(self, code: str, nick: str, ws=None):
         code = _norm_lobby_code(code)
         try:
             room = self._conns.get(code)
             if not room:
+                return
+            if ws is not None and room.get(nick) is not ws:
                 return
             room.pop(nick, None)
             if not room:
@@ -3095,25 +2181,15 @@ def _adj_counts(rows: int, cols: int, mines: set) -> List[List[int]]:
 
 
 def _place_mines(rows: int, cols: int, mines_count: int, safe_r: int, safe_c: int, seed: int) -> set:
-    r = _rng(seed)
-    safe_zone = set()
-    for dr in (-1, 0, 1):
-        for dc in (-1, 0, 1):
-            rr = safe_r + dr
-            cc = safe_c + dc
-            if 0 <= rr < rows and 0 <= cc < cols:
-                safe_zone.add((rr, cc))
-    all_cells = [(rr, cc) for rr in range(rows) for cc in range(cols) if (rr, cc) not in safe_zone]
-    r.shuffle(all_cells)
-    return set(all_cells[: max(0, min(mines_count, len(all_cells)))])
+    return authority.generate_mines(rows, cols, mines_count, (safe_r, safe_c))
 
 
-def _flood_reveal(rows: int, cols: int, mines: set, adj: List[List[int]], revealed: set, start: tuple) -> List[tuple]:
+def _flood_reveal(rows: int, cols: int, mines: set, adj: List[List[int]], revealed: set, start: tuple, flags=None) -> List[tuple]:
     stack = [start]
     changed = []
     while stack:
         r, c = stack.pop()
-        if (r, c) in revealed:
+        if (r, c) in revealed or (r, c) in (flags or set()):
             continue
         if (r, c) in mines:
             continue
@@ -3173,7 +2249,7 @@ class _PlayerGame:
         return self.rows * self.cols - self.mines_count
 
     def safe_revealed(self) -> int:
-        return len(self.revealed)
+        return len(self.revealed - self.mines)
 
     def open(self, r: int, c: int) -> Dict[str, Any]:
         if self.done:
@@ -3197,7 +2273,7 @@ class _PlayerGame:
                 self.won = False
             return {"ok": True, "type": "mine", "changes": changes, "lives": self.lives, "safe": self.safe_revealed(), "done": self.done, "won": self.won}
 
-        changed = _flood_reveal(self.rows, self.cols, self.mines, self.adj, self.revealed, (r, c))
+        changed = _flood_reveal(self.rows, self.cols, self.mines, self.adj, self.revealed, (r, c), self.flags)
         changes = [
             _serialize_cell(rr, cc, self.mines, self.adj, self.revealed, self.flags)
             for (rr, cc) in changed
@@ -3206,6 +2282,23 @@ class _PlayerGame:
             self.done = True
             self.won = True
         return {"ok": True, "type": "safe", "changes": changes, "lives": self.lives, "safe": self.safe_revealed(), "done": self.done, "won": self.won}
+
+    def chord(self, r: int, c: int) -> Dict[str, Any]:
+        if self.done or not (0 <= r < self.rows and 0 <= c < self.cols):
+            return {"ok": False}
+        if (r, c) not in self.revealed or (r, c) in self.mines:
+            return {"ok": False}
+        adjacent = list(authority.neighbors(self.rows, self.cols, (r, c)))
+        if sum(q in self.flags for q in adjacent) != self.adj[r][c]:
+            return {"ok": False}
+        changes = []
+        for rr, cc in adjacent:
+            if self.done:
+                break
+            result = self.open(rr, cc)
+            changes.extend(result.get("changes") or [])
+        return {"ok": bool(changes), "changes": changes, "lives": self.lives,
+                "safe": self.safe_revealed(), "done": self.done, "won": self.won}
 
     def flag(self, r: int, c: int) -> Dict[str, Any]:
         if self.done:
@@ -3246,9 +2339,12 @@ class _LobbyGame:
                 mines_req = max(1, min(max_mines, 1 + int(r.random() * max_mines)))
             except Exception:
                 mines_req = int(cfg.get("mines") or 10)
-        self.mines = mines_req
+        self.mines = max(1, min(mines_req, self.rows * self.cols - 1))
         self.lives = int(cfg.get("lives") or 1)
-        self.seed = int(lobby.get("seed") or 0)
+        self.seed = secrets.randbits(128)
+        self.round_id = secrets.token_urlsafe(24)
+        self.game_ids = {}
+        self.bot_nick = BOT_NICK
         self.host = lobby.get("host")
         self.guest = lobby.get("guest")
         self.created_at = lobby.get("created_at") or datetime.now(timezone.utc).isoformat()
@@ -3270,9 +2366,45 @@ class _LobbyGame:
         if nick in self.players:
             return
         role = self.role_of(nick)
-        base = self.seed
+        base = secrets.randbits(128)
         role_salt = 1337 if role == "host" else 7331 if role == "guest" else 9999
         self.players[nick] = _PlayerGame(self.rows, self.cols, self.mines, self.lives, (base ^ role_salt) & 0xFFFFFFFF)
+
+
+def _freeze_duel(game, winner):
+    if not hasattr(game, "finish_winner"):
+        game.finish_winner = winner
+        game.finish_at = datetime.now(timezone.utc)
+    game.finished = True
+    for pnick in (game.host, game.guest):
+        game.ensure_player(pnick)
+        game.players[pnick].done = True
+        game.players[pnick].won = pnick == game.finish_winner
+
+
+async def _finish_duel(code, game, winner):
+    _freeze_duel(game, winner)
+    winner = game.finish_winner
+    lobby = await db.lobbies.find_one({"code": code})
+    if not lobby:
+        return
+    mode = lobby.get("mode") or "lobby"
+    if mode == "lobby_friend":
+        mode = "lobby"
+    try:
+        ids = await authority.persist_duel(db, code, game, winner, mode)
+    except Exception:
+        logger.exception("Duel result pending retry code=%s", code)
+        return
+    # Client withholding scores (especially losses) never suppresses ranked penalties.
+    for pnick, gid in ids.items():
+        try:
+            await _settle_verified_game(pnick, gid)
+        except Exception:
+            logger.exception("Duel reward pending retry code=%s", code)
+    updated = await db.lobbies.find_one({"code": code}) or {}
+    results = {r["player"]: r for r in (updated.get("host_result"), updated.get("guest_result")) if r}
+    await WS_HUB.broadcast(code, {"type": "duel_over", "winner": winner, "game_ids": ids, "results": results})
 
 
 WS_HUB = _WsHub()
@@ -3280,20 +2412,19 @@ ACTIVE_GAMES: Dict[str, _LobbyGame] = {}
 
 
 async def _nick_from_token(token: str) -> Optional[str]:
-    if not token:
-        return None
-    s = await db.sessions.find_one({"token": token})
-    if not s:
-        return None
-    return s.get("nickname")
+    return await authenticate_session(db, token)
 
 
 @app.websocket("/api/ws/lobbies/{code}")
 async def ws_lobby(code: str, websocket: WebSocket):
     code = _norm_lobby_code(code)
     await websocket.accept()
-    token = websocket.query_params.get("token")
-    nick = await _nick_from_token(token)
+    try:
+        auth = await asyncio.wait_for(websocket.receive_json(), timeout=5.0)
+        token = auth.get("token") if isinstance(auth, dict) and auth.get("type") == "auth" else None
+        nick = await _nick_from_token(token) if isinstance(token, str) else None
+    except Exception:
+        nick = None
     if not nick:
         await websocket.close(code=4401, reason="Unauthorized")
         return
@@ -3307,7 +2438,13 @@ async def ws_lobby(code: str, websocket: WebSocket):
         await websocket.close(code=4403, reason="Forbidden")
         return
 
+    previous = WS_HUB._conns.get(code, {}).get(nick)
     await WS_HUB.connect(code, nick, websocket)
+    if previous and previous is not websocket:
+        try:
+            await previous.close(code=4409)
+        except Exception:
+            pass
 
     try:
         # Server-authoritative start for PUBLIC matchmaking duels only.
@@ -3324,6 +2461,7 @@ async def ws_lobby(code: str, websocket: WebSocket):
 
         your_cells: List[dict] = []
         opp_cells: List[dict] = []
+        p = op = None
         try:
             if game and nick in game.players:
                 p = game.players[nick]
@@ -3345,23 +2483,46 @@ async def ws_lobby(code: str, websocket: WebSocket):
             "you": nick,
             "role": (game.role_of(nick) if game else ("host" if nick == lobby.get("host") else "guest")),
             "opponent": (lobby.get("guest") if nick == lobby.get("host") else lobby.get("host")),
-            "config": lobby.get("config") or {},
+            "config": {**(lobby.get("config") or {}), **({"mines":game.mines} if game else {})},
             "server_now": int(datetime.now(timezone.utc).timestamp()),
             "started_at": int((game.started_at_epoch if game else (_parse_iso_to_epoch_seconds(lobby.get('started_at')) or int(datetime.now(timezone.utc).timestamp())))),
             "your_cells": your_cells,
             "opp_cells": opp_cells,
+            "your_lives": p.lives if p else (game.lives if game else (lobby.get("config") or {}).get("lives", 1)),
+            "your_safe": p.safe_revealed() if p else 0,
+            "your_flags": len(p.flags) if p else 0,
+            "opp_lives": op.lives if op else (game.lives if game else (lobby.get("config") or {}).get("lives", 1)),
+            "opp_safe": op.safe_revealed() if op else 0,
+            "opp_flags": len(op.flags) if op else 0,
             "themes": (getattr(game, "themes", {}) if game else {}),
         })
 
+        if lobby.get("status") == "finished" and lobby.get("game_ids"):
+            winner = (lobby.get("host_result") or {}).get("player") if (lobby.get("host_result") or {}).get("won") else lobby.get("guest")
+            results = {r["player"]: r for r in (lobby.get("host_result"), lobby.get("guest_result")) if r}
+            await WS_HUB.send(code, nick, {"type": "duel_over", "winner": winner, "game_ids": lobby["game_ids"], "results": results})
+
         while True:
             msg = await websocket.receive_json()
-            mtype = (msg or {}).get("type")
+            if WS_HUB._conns.get(code, {}).get(nick) is not websocket:
+                return
+            if not isinstance(msg, dict):
+                continue
+            mtype = msg.get("type")
+            if mtype in ("open", "flag", "chord") and (type(msg.get("r")) is not int or type(msg.get("c")) is not int):
+                continue
 
+            if await _nick_from_token(token) != nick:
+                await websocket.close(code=4401, reason="Session expired")
+                return
             lobby = await _ensure_lobby_playing(code)
             if not lobby:
                 await WS_HUB.send(code, nick, {"type": "error", "error": "Lobby not found"})
                 continue
 
+            if nick not in (lobby.get("host"), lobby.get("guest")):
+                await websocket.close(code=4403)
+                return
             if lobby.get("status") != "playing" and mtype not in ("ping", "rematch"):
                 await WS_HUB.send(code, nick, {"type": "error", "error": "Lobby not playing"})
                 continue
@@ -3369,8 +2530,16 @@ async def ws_lobby(code: str, websocket: WebSocket):
             game = ACTIVE_GAMES.get(code)
             if not game:
                 game = _LobbyGame(code, lobby)
+                game.finished = lobby.get("status") == "finished"
+                game.game_ids = lobby.get("game_ids") or {}
                 ACTIVE_GAMES[code] = game
             game.ensure_player(nick)
+
+            if game.finished and not game.game_ids and hasattr(game, "finish_winner"):
+                await _finish_duel(code, game, game.finish_winner)
+                continue
+            if game.finished and mtype not in ("ping", "rematch"):
+                continue
 
             if mtype == "theme":
                 try:
@@ -3417,17 +2586,21 @@ async def ws_lobby(code: str, websocket: WebSocket):
                     if winner in game.players:
                         game.players[winner].done = True
                         game.players[winner].won = True
-                    await WS_HUB.broadcast(code, {"type": "duel_over", "winner": winner})
+                    await _finish_duel(code, game, winner)
                     continue
             except Exception:
                 pass
 
-            if mtype == "open":
+            if mtype in ("open", "chord"):
                 r = int(msg.get("r"))
                 c = int(msg.get("c"))
-                res = game.players[nick].open(r, c)
+                res = (game.players[nick].chord(r, c) if mtype == "chord" else game.players[nick].open(r, c))
                 if not res.get("ok"):
                     continue
+                winner = None
+                if res.get("done") and not game.finished:
+                    winner = nick if res.get("won") else (game.guest if nick == game.host else game.host)
+                    _freeze_duel(game, winner)
 
                 await WS_HUB.broadcast(code, {
                     "type": "player_update",
@@ -3439,13 +2612,8 @@ async def ws_lobby(code: str, websocket: WebSocket):
                     "done": res.get("done"),
                     "won": res.get("won"),
                 })
-                if res.get("done") and not res.get("won") and not game.finished:
-                    winner = game.guest if nick == game.host else game.host
-                    game.finished = True
-                    if winner in game.players:
-                        game.players[winner].done = True
-                        game.players[winner].won = True
-                    await WS_HUB.broadcast(code, {"type": "duel_over", "winner": winner})
+                if winner:
+                    await _finish_duel(code, game, winner)
                     continue
 
             elif mtype == "flag":
@@ -3487,7 +2655,8 @@ async def ws_lobby(code: str, websocket: WebSocket):
                         continue
                     lobby["status"] = "playing"
                     lobby["started_at"] = datetime.now(timezone.utc).isoformat()
-                    await db.lobbies.update_one({"code": code}, {"$set": {"status": "playing", "started_at": lobby["started_at"]}})
+                    lobby["seed"] = secrets.randbits(63)
+                    await db.lobbies.update_one({"code": code}, {"$set": {"status": "playing", "started_at": lobby["started_at"], "host_result": None, "guest_result": None, "game_ids": {}, "seed": lobby["seed"]}})
 
                     new_game = _LobbyGame(code, lobby)
                     ACTIVE_GAMES[code] = new_game
@@ -3498,6 +2667,7 @@ async def ws_lobby(code: str, websocket: WebSocket):
                         "server_now": int(datetime.now(timezone.utc).timestamp()),
                         "started_at": int(new_game.started_at_epoch),
                         "status": "playing",
+                        "config": {**(lobby.get("config") or {}), "mines": new_game.mines},
                     })
 
             else:
@@ -3531,10 +2701,12 @@ async def ws_lobby(code: str, websocket: WebSocket):
                     if loser in game.players:
                         game.players[loser].done = True
                         game.players[loser].won = False
-                    await WS_HUB.broadcast(code, {"type": "duel_over", "winner": winner})
+                    await _finish_duel(code, game, winner)
 
     except WebSocketDisconnect:
-        # If a player leaves mid-duel, it's an instant loss for the leaver.
+        # A replaced connection is not a forfeit.
+        if WS_HUB._conns.get(code, {}).get(nick) is not websocket:
+            return
         try:
             lobby = await db.lobbies.find_one({"code": code}, {"_id": 0, "status": 1})
             if not lobby or lobby.get("status") != "playing":
@@ -3549,7 +2721,7 @@ async def ws_lobby(code: str, websocket: WebSocket):
                 if nick in game.players:
                     game.players[nick].done = True
                     game.players[nick].won = False
-                await WS_HUB.broadcast(code, {"type": "duel_over", "winner": winner})
+                await _finish_duel(code, game, winner)
         except Exception:
             pass
     except Exception:
@@ -3559,7 +2731,7 @@ async def ws_lobby(code: str, websocket: WebSocket):
         except Exception:
             pass
     finally:
-        WS_HUB.disconnect(code, nick)
+        WS_HUB.disconnect(code, nick, websocket)
 @app.on_event("shutdown")
 async def shutdown_db_client():
     client.close()

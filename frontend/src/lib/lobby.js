@@ -29,11 +29,10 @@ export const createLobby = async (cfg) => (await authedPost(`${API}/lobbies`, cf
 export const joinLobby = async (code) => (await authedPost(`${API}/lobbies/${normLobbyCode(code)}/join`, null)).data;
 export const getLobby = async (code) => (await axios.get(`${API}/lobbies/${normLobbyCode(code)}`)).data;
 export const startLobby = async (code) => (await authedPost(`${API}/lobbies/${normLobbyCode(code)}/start`, null)).data;
-export const submitLobbyResult = async (code, result) => (await authedPost(`${API}/lobbies/${normLobbyCode(code)}/result`, result)).data;
+export const submitLobbyResult = async (code) => (await authedPost(`${API}/lobbies/${normLobbyCode(code)}/result`, {})).data;
 export const cancelLobby = async (code) => (await authedPost(`${API}/lobbies/${normLobbyCode(code)}/cancel`, null)).data;
 export const matchmakingFind = async (cfg) => (await authedPost(`${API}/matchmaking/find`, cfg)).data;
 
-export const reportProgress = async (code, progress) => (await authedPost(`${API}/lobbies/${normLobbyCode(code)}/progress`, progress)).data;
 export const promoteToAdmin = async (nickname) => (await axios.post(`${API}/admin/promote`, { nickname }, { headers: sessionHeaders() })).data;
 export const demoteAdmin = async (nickname) => (await axios.post(`${API}/admin/demote`, { nickname }, { headers: sessionHeaders() })).data;
 

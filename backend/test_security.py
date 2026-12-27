@@ -6,9 +6,12 @@ Tests rate limiting, anti-bot protection, and server-side game generation
 import requests
 import time
 import json
+import os
+from urllib.parse import urlsplit
 
-BASE_URL = "https://sappers-arena.onrender.com/api"
-# Для локального тестирования: BASE_URL = "http://localhost:8000/api"
+BASE_URL = os.environ.get("SAPPERS_TEST_API_URL", "").rstrip("/")
+if not BASE_URL or urlsplit(BASE_URL).hostname not in ("127.0.0.1", "localhost", "::1"):
+    raise RuntimeError("Legacy security script requires SAPPERS_TEST_API_URL for a dedicated local test server, e.g. http://127.0.0.1:8000/api.")
 
 def print_test(test_name, result, details=""):
     status = "✅ PASS" if result else "❌ FAIL"

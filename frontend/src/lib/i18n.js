@@ -149,7 +149,7 @@ const DICTS = {
       accessHint: 'Log in with an existing callsign.',
       callsignLabel: 'Callsign · 3–20 chars',
       callsignPlaceholder: 'YOUR_NAME',
-      passwordLabel: 'Password · min 4 chars',
+      passwordLabel: 'Password · min 8 chars',
       passwordPlaceholder: '••••••',
       callsignAvailable: 'Callsign available.',
       adminSlot: 'ADMIN SLOT',
@@ -235,7 +235,7 @@ const DICTS = {
         deleteAccountOk: 'Deleted: {nickname}',
       },
       oldPassword: 'Old password',
-      newPassword: 'New password · min 4',
+      newPassword: 'New password · min 8',
       repeatNewPassword: 'Repeat new password',
       passwordsDoNotMatch: 'Passwords do not match.',
       passwordUpdated: 'Password updated.',
@@ -582,7 +582,7 @@ const DICTS = {
       accessHint: 'Войди под существующим позывным.',
       callsignLabel: 'Позывной · 3–20',
       callsignPlaceholder: 'ВАШ_НИК',
-      passwordLabel: 'Пароль · минимум 4',
+      passwordLabel: 'Пароль · минимум 8',
       passwordPlaceholder: '••••••',
       callsignAvailable: 'Позывной свободен.',
       adminSlot: 'СЛОТ АДМИНА',
@@ -668,7 +668,7 @@ const DICTS = {
         deleteAccountOk: 'Удалено: {nickname}',
       },
       oldPassword: 'Старый пароль',
-      newPassword: 'Новый пароль · минимум 4',
+      newPassword: 'Новый пароль · минимум 8',
       repeatNewPassword: 'Повторите новый пароль',
       passwordsDoNotMatch: 'Пароли не совпадают.',
       passwordUpdated: 'Пароль обновлён.',
@@ -1009,7 +1009,7 @@ const DICTS = {
       accessHint: 'Вийди з існуючим позивним.',
       callsignLabel: 'Позивний · 3–20 символів',
       callsignPlaceholder: 'ТВІЙ_НІК',
-      passwordLabel: 'Пароль · мінімум 4 символи',
+      passwordLabel: 'Пароль · мінімум 8 символи',
       passwordPlaceholder: '••••••',
       callsignAvailable: 'Позивний вільний.',
       adminSlot: 'АДМІН',
@@ -1095,7 +1095,7 @@ const DICTS = {
         deleteAccountOk: 'Видалено: {nickname}',
       },
       oldPassword: 'Старий пароль',
-      newPassword: 'Новий пароль · мінімум 4',
+      newPassword: 'Новий пароль · мінімум 8',
       repeatNewPassword: 'Повторіть новий пароль',
       passwordsDoNotMatch: 'Паролі не збігаються.',
       passwordUpdated: 'Пароль оновлено.',
@@ -1429,7 +1429,7 @@ const DICTS = {
       accessHint: 'Přihlas se existujícím volacím znakem.',
       callsignLabel: 'Volací znak · 3–20',
       callsignPlaceholder: 'TVÉ_JMÉNO',
-      passwordLabel: 'Heslo · min 4',
+      passwordLabel: 'Heslo · min 8',
       passwordPlaceholder: '••••••',
       callsignAvailable: 'Volací znak je volný.',
       adminSlot: 'ADMIN SLOT',
@@ -1515,7 +1515,7 @@ const DICTS = {
         deleteAccountOk: 'Smazáno: {nickname}',
       },
       oldPassword: 'Staré heslo',
-      newPassword: 'Nové heslo · min 4',
+      newPassword: 'Nové heslo · min 8',
       repeatNewPassword: 'Zopakujte nové heslo',
       passwordsDoNotMatch: 'Hesla se neshodují.',
       passwordUpdated: 'Heslo změněno.',
@@ -1773,7 +1773,7 @@ const DICTS = {
       accessHint: 'Inicia sesión con un indicativo existente.',
       callsignLabel: 'Indicativo · 3–20',
       callsignPlaceholder: 'TU_NOMBRE',
-      passwordLabel: 'Contraseña · mín 4',
+      passwordLabel: 'Contraseña · mín 8',
       passwordPlaceholder: '••••••',
       callsignAvailable: 'Indicativo disponible.',
       adminSlot: 'RANURA ADMIN',
@@ -1859,7 +1859,7 @@ const DICTS = {
         deleteAccountOk: 'Eliminado: {nickname}',
       },
       oldPassword: 'Contraseña antigua',
-      newPassword: 'Nueva contraseña · mín 4',
+      newPassword: 'Nueva contraseña · mín 8',
       repeatNewPassword: 'Repite la nueva contraseña',
       passwordsDoNotMatch: 'Las contraseñas no coinciden.',
       passwordUpdated: 'Contraseña actualizada.',
@@ -2164,7 +2164,7 @@ _setPath(DICTS.fr, 'auth.identifyHint', 'Crée ton identité sur la grille.');
 _setPath(DICTS.fr, 'auth.accessHint', 'Connecte-toi avec un indicatif existant.');
 _setPath(DICTS.fr, 'auth.callsignLabel', 'Indicatif · 3–20 caractères');
 _setPath(DICTS.fr, 'auth.callsignPlaceholder', 'TON_NOM');
-_setPath(DICTS.fr, 'auth.passwordLabel', 'Mot de passe · min 4');
+_setPath(DICTS.fr, 'auth.passwordLabel', 'Mot de passe · min 8');
 _setPath(DICTS.fr, 'auth.passwordPlaceholder', '••••••');
 _setPath(DICTS.fr, 'auth.login', 'SE CONNECTER');
 _setPath(DICTS.fr, 'auth.register', 'S’INSCRIRE');
@@ -2236,7 +2236,7 @@ _setPath(DICTS.fr, 'profile.admin.searchNickname', 'RECHERCHER UN PSEUDO');
 _setPath(DICTS.fr, 'profile.admin.reset', 'RESET');
 _setPath(DICTS.fr, 'profile.admin.delete', 'SUPPRIMER');
 _setPath(DICTS.fr, 'profile.oldPassword', 'Ancien mot de passe');
-_setPath(DICTS.fr, 'profile.newPassword', 'Nouveau mot de passe · min 4');
+_setPath(DICTS.fr, 'profile.newPassword', 'Nouveau mot de passe · min 8');
 _setPath(DICTS.fr, 'profile.repeatNewPassword', 'Répéter le mot de passe');
 _setPath(DICTS.fr, 'profile.passwordsDoNotMatch', 'Les mots de passe ne correspondent pas.');
 _setPath(DICTS.fr, 'profile.passwordUpdated', 'Mot de passe mis à jour.');
@@ -2493,7 +2493,7 @@ _setPath(DICTS.de, 'auth.identifyHint', 'Erstelle deine Identität im Grid.');
 _setPath(DICTS.de, 'auth.accessHint', 'Melde dich mit einem vorhandenen Rufzeichen an.');
 _setPath(DICTS.de, 'auth.callsignLabel', 'Rufzeichen · 3–20 Zeichen');
 _setPath(DICTS.de, 'auth.callsignPlaceholder', 'DEIN_NAME');
-_setPath(DICTS.de, 'auth.passwordLabel', 'Passwort · min 4');
+_setPath(DICTS.de, 'auth.passwordLabel', 'Passwort · min 8');
 _setPath(DICTS.de, 'auth.passwordPlaceholder', '••••••');
 _setPath(DICTS.de, 'auth.login', 'ANMELDEN');
 _setPath(DICTS.de, 'auth.register', 'REGISTRIEREN');
@@ -2560,7 +2560,7 @@ _setPath(DICTS.de, 'profile.admin.searchNickname', 'NAME SUCHEN');
 _setPath(DICTS.de, 'profile.admin.reset', 'RESET');
 _setPath(DICTS.de, 'profile.admin.delete', 'LÖSCHEN');
 _setPath(DICTS.de, 'profile.oldPassword', 'Altes Passwort');
-_setPath(DICTS.de, 'profile.newPassword', 'Neues Passwort · min 4');
+_setPath(DICTS.de, 'profile.newPassword', 'Neues Passwort · min 8');
 _setPath(DICTS.de, 'profile.repeatNewPassword', 'Passwort wiederholen');
 _setPath(DICTS.de, 'profile.passwordsDoNotMatch', 'Passwörter stimmen nicht überein.');
 _setPath(DICTS.de, 'profile.passwordUpdated', 'Passwort aktualisiert.');
@@ -2800,7 +2800,7 @@ _setPath(DICTS.zh, 'auth.identifyHint', '创建你的网格身份。');
 _setPath(DICTS.zh, 'auth.accessHint', '使用已有呼号登录。');
 _setPath(DICTS.zh, 'auth.callsignLabel', '呼号 · 3–20 字符');
 _setPath(DICTS.zh, 'auth.callsignPlaceholder', '你的名字');
-_setPath(DICTS.zh, 'auth.passwordLabel', '密码 · 至少 4 位');
+_setPath(DICTS.zh, 'auth.passwordLabel', '密码 · 至少 8 位');
 _setPath(DICTS.zh, 'auth.passwordPlaceholder', '••••••');
 _setPath(DICTS.zh, 'auth.login', '登录');
 _setPath(DICTS.zh, 'auth.register', '注册');
@@ -2869,7 +2869,7 @@ _setPath(DICTS.zh, 'profile.admin.searchNickname', '搜索昵称');
 _setPath(DICTS.zh, 'profile.admin.reset', '重置');
 _setPath(DICTS.zh, 'profile.admin.delete', '删除');
 _setPath(DICTS.zh, 'profile.oldPassword', '旧密码');
-_setPath(DICTS.zh, 'profile.newPassword', '新密码 · 至少 4 位');
+_setPath(DICTS.zh, 'profile.newPassword', '新密码 · 至少 8 位');
 _setPath(DICTS.zh, 'profile.repeatNewPassword', '重复新密码');
 _setPath(DICTS.zh, 'profile.passwordsDoNotMatch', '两次密码不一致。');
 _setPath(DICTS.zh, 'profile.passwordUpdated', '密码已更新。');
@@ -3023,6 +3023,23 @@ try {
     _fillMissingFromSource(DICTS.en, DICTS[code]);
   });
 } catch {}
+
+// Accessible refresh action labels.
+for (const [lang, text] of Object.entries({
+  en: 'Refresh', ru: 'Обновить', uk: 'Оновити',
+  cs: 'Obnovit', es: 'Actualizar', fr: 'Actualiser', de: 'Aktualisieren', zh: '刷新',
+})) _setPath(DICTS[lang], 'leaderboard.refresh', text);
+
+for (const [lang, text] of Object.entries({
+  en: 'Practice: scores and rewards are not uploaded',
+  ru: 'Тренировка: результаты и награды не отправляются на сервер',
+  uk: 'Тренування: результати та нагороди не надсилаються на сервер',
+  cs: 'Trénink: výsledky a odměny se neodesílají na server',
+  es: 'Práctica: las puntuaciones y recompensas no se envían al servidor',
+  fr: 'Entraînement : les scores et récompenses ne sont pas envoyés au serveur',
+  de: 'Übung: Ergebnisse und Belohnungen werden nicht an den Server gesendet',
+  zh: '练习：成绩和奖励不会上传到服务器',
+})) _setPath(DICTS[lang], 'game.practiceNoSubmit', text);
 
 const KEY = 'mg_lang';
 

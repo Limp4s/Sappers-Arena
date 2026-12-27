@@ -19,36 +19,28 @@ export default function FriendLobbyModal({ config, onClose, onStartWithLobby, pl
 
   useEffect(() => {
     if (!lobby || lobby.status !== 'waiting') return;
+    let cancelled = false;
     const t = setInterval(async () => {
       try {
         const latest = await getLobby(lobby.code);
+        if (cancelled) return;
         setLobby(latest);
         if (latest.status === 'playing') {
           clearInterval(t);
-          // Use the actual lobby config from server for identical settings
           const lobbyConfig = latest.config || {};
-          // But use a random seed for each player so they see different mine placements
-          const playerSeed = Math.floor(Math.random() * 1000000);
           onStartWithLobby({
-            rows: lobbyConfig.rows || config.rows,
-            cols: lobbyConfig.cols || config.cols,
-            mines: lobbyConfig.mines || config.mines,
-            lives: lobbyConfig.lives || config.lives,
-            mode: 'lobby',
-            difficulty: 'lobby',
-            label: `LOBBY · ${latest.code}`,
+            ...config, ...lobbyConfig,
+            mode: 'lobby', difficulty: 'lobby',
+            label: 'LOBBY ' + latest.code,
             lobbyCode: latest.code,
-            seed: playerSeed,
-            narc: lobbyConfig.narc || false,
-            random_mode: lobbyConfig.random_mode || false,
-            no_flags: lobbyConfig.no_flags || false,
+            opponent: latest.host === player?.nick ? latest.guest : latest.host,
           });
           onClose();
         }
       } catch {}
     }, 1500);
-    return () => clearInterval(t);
-  }, [lobby, config, onStartWithLobby, onClose]);
+    return () => { cancelled = true; clearInterval(t); };
+  }, [lobby, config, onStartWithLobby, onClose, player?.nick]);
 
   useEffect(() => {
     return () => {
@@ -94,7 +86,7 @@ export default function FriendLobbyModal({ config, onClose, onStartWithLobby, pl
       setLobby(l);
       // Start game for host immediately after successful lobby start
       if (l.status === 'playing') {
-        onStartWithLobby({ ...config, mode: 'lobby', difficulty: 'lobby', label: `LOBBY · ${l.code}`, lobbyCode: l.code, seed: l.seed });
+        onStartWithLobby({ ...config, ...(l.config || {}), mode: 'lobby', difficulty: 'lobby', label: 'LOBBY ' + l.code, lobbyCode: l.code, opponent: l.host === player?.nick ? l.guest : l.host });
         onClose();
       }
     } catch (e) { setError(e?.response?.data?.detail || t('lobbyFriend.startFailed')); }

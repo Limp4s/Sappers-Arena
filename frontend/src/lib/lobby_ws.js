@@ -27,30 +27,38 @@ const toWsUrl = (httpUrl) => {
 export function connectLobbyWs(code, { onMessage, onOpen, onClose, onError } = {}) {
   const token = getToken();
   const wsBase = toWsUrl(BACKEND_URL);
-  const url = `${wsBase}/api/ws/lobbies/${encodeURIComponent((code || '').toUpperCase())}?token=${encodeURIComponent(token || '')}`;
+  const url = `${wsBase}/api/ws/lobbies/${encodeURIComponent((code || '').toUpperCase())}`;
   const ws = new WebSocket(url);
 
-  ws.onopen = () => onOpen?.();
+  let authenticated = false;
+  ws.onopen = () => {
+    // Session token only in first encrypted message, never in URLs or errors.
+    ws.send(JSON.stringify({ type: 'auth', token: token || '' }));
+  };
   ws.onmessage = (evt) => {
     try {
       const data = JSON.parse(evt.data);
+      if (!authenticated && data?.type === 'init') {
+        authenticated = true;
+        onOpen?.();
+      }
       onMessage?.(data);
     } catch {}
   };
   ws.onerror = (e) => {
     try {
-      onError?.({ type: 'error', event: e, url });
+      onError?.({ type: 'error', event: e });
     } catch {}
   };
   ws.onclose = (e) => {
     try {
-      onClose?.({ type: 'close', code: e?.code, reason: e?.reason, wasClean: e?.wasClean, url });
+      onClose?.({ type: 'close', code: e?.code, reason: e?.reason, wasClean: e?.wasClean });
     } catch {}
   };
 
   const send = (data) => {
     try {
-      if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(data));
+      if (authenticated && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(data));
     } catch {}
   };
 
@@ -58,5 +66,5 @@ export function connectLobbyWs(code, { onMessage, onOpen, onClose, onError } = {
     try { ws.close(); } catch {}
   };
 
-  return { ws, send, close, url };
+  return { ws, send, close };
 }

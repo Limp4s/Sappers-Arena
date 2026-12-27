@@ -99,3 +99,6 @@ credentials.json
 # Electron/packaging outputs and local app data
 frontend/release/
 frontend/release/**
+
+!backend/.env.example
+!frontend/.env.example
