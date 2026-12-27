@@ -235,6 +235,7 @@ async def _start_bot_if_needed(code: str):
                     _freeze_duel(game, winner)
                 await WS_HUB.broadcast(code, {
                     "type": "player_update",
+                    "round_id": game.round_id,
                     "player": pnick,
                     "changes": res.get("changes") or [],
                     "lives": res.get("lives"),
@@ -254,6 +255,7 @@ async def _start_bot_if_needed(code: str):
                     return
                 await WS_HUB.broadcast(code, {
                     "type": "player_update",
+                    "round_id": game.round_id,
                     "player": pnick,
                     "changes": res.get("changes") or [],
                     "flags": res.get("flags"),
@@ -421,9 +423,12 @@ async def _finish_duel(code, game, winner):
             await _settle_verified_game(pnick, gid)
         except Exception:
             logger.exception("Duel reward pending retry code=%s", code)
-    updated = await runtime.db.lobbies.find_one({"code": code}) or {}
+    updated = await runtime.db.lobbies.find_one({"code": code, "round_id": game.round_id}) or {}
+    if not updated or ACTIVE_GAMES.get(code) not in (None, game):
+        return
     results = {r["player"]: r for r in (updated.get("host_result"), updated.get("guest_result")) if r}
-    await WS_HUB.broadcast(code, {"type": "duel_over", "winner": winner, "game_ids": ids, "results": results})
+    game.result_announced = True
+    await WS_HUB.broadcast(code, {"type": "duel_over", "round_id": game.round_id, "winner": winner, "game_ids": ids, "results": results})
 
 
 RANKED_REPEAT_SECONDS = 120

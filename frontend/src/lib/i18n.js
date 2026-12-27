@@ -3081,6 +3081,22 @@ for (const [lang, words] of Object.entries(EMAIL_AUTH_TEXT)) {
   EMAIL_AUTH_KEYS.forEach((key, index) => _setPath(DICTS[lang], 'emailAuth.' + key, words[index]));
 }
 
+// Rematch feedback is shown without leaving the finished duel.
+const REMATCH_KEYS = ['rematchTimeout','rematchCancelled','rematchRejected','rematchRankedCooldown','rematchReconnecting','rematchWaiting'];
+const REMATCH_TEXT = {
+  en: ['Rematch request expired. You can try again.','The other player cancelled the rematch.','Rematch unavailable. Try again.','Ranked rematch cooldown: {seconds}s.','Reconnecting to send your rematch request…','Waiting for the other player…'],
+  ru: ['Время запроса на реванш истекло. Можешь попробовать снова.','Соперник отменил реванш.','Реванш недоступен. Попробуй снова.','До рейтингового реванша: {seconds} сек.','Восстанавливаем соединение для отправки запроса…','Ожидаем соперника…'],
+  uk: ['Час запиту на реванш минув. Можна спробувати знову.','Суперник скасував реванш.','Реванш недоступний. Спробуй знову.','До рейтингового реваншу: {seconds} с.','Відновлюємо з’єднання для надсилання запиту…','Очікуємо суперника…'],
+  cs: ['Žádost o odvetu vypršela. Zkus to znovu.','Soupeř zrušil odvetu.','Odveta není dostupná. Zkus to znovu.','Čas do hodnocené odvety: {seconds} s.','Obnovuji připojení pro odeslání žádosti…','Čekám na soupeře…'],
+  es: ['La solicitud de revancha caducó. Puedes intentarlo de nuevo.','El rival canceló la revancha.','Revancha no disponible. Inténtalo de nuevo.','Espera para revancha clasificatoria: {seconds}s.','Reconectando para enviar la solicitud…','Esperando al rival…'],
+  fr: ['La demande de revanche a expiré. Réessayez.','L’adversaire a annulé la revanche.','Revanche indisponible. Réessayez.','Délai avant revanche classée : {seconds}s.','Reconnexion pour envoyer la demande…','En attente de l’adversaire…'],
+  de: ['Die Revanche-Anfrage ist abgelaufen. Versuche es erneut.','Der Gegner hat die Revanche abgebrochen.','Revanche nicht verfügbar. Versuche es erneut.','Wartezeit für Ranglisten-Revanche: {seconds}s.','Verbindung wird für die Anfrage wiederhergestellt…','Warte auf den Gegner…'],
+  zh: ['重赛请求已过期，可以重试。','对手取消了重赛。','暂时无法重赛，请重试。','排位重赛冷却：{seconds}秒。','正在重新连接以发送重赛请求…','等待对手…'],
+};
+for (const [lang, words] of Object.entries(REMATCH_TEXT)) {
+  REMATCH_KEYS.forEach((key,index) => _setPath(DICTS[lang], 'game.' + key, words[index]));
+}
+
 const KEY = 'mg_lang';
 
 const _detectSystemLang = () => {

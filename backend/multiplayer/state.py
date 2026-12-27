@@ -1,4 +1,5 @@
 """In-memory online game state, board primitives and WebSocket hub."""
+import asyncio
 import random
 import secrets
 from backend.core.dependencies import _parse_iso_to_epoch_seconds
@@ -265,8 +266,12 @@ class _LobbyGame:
         self.mines = max(1, min(mines_req, self.rows * self.cols - 1))
         self.lives = int(cfg.get("lives") or 1)
         self.seed = secrets.randbits(128)
-        self.round_id = secrets.token_urlsafe(24)
+        ids = lobby.get("game_ids") or {}
+        old_proof = next(iter(ids.values()), "") if isinstance(ids, dict) else ""
+        legacy_round = old_proof[:-2] if isinstance(old_proof, str) and old_proof.endswith(("-h", "-g")) else None
+        self.round_id = lobby.get("round_id") or legacy_round or secrets.token_urlsafe(24)
         self.game_ids = {}
+        self.result_announced = False
         self.bot_nick = BOT_NICK
         self.host = lobby.get("host")
         self.guest = lobby.get("guest")
@@ -275,7 +280,9 @@ class _LobbyGame:
         self.started_at_epoch = _parse_iso_to_epoch_seconds(self.started_at) or int(datetime.now(timezone.utc).timestamp())
         self.finished = False
         self.rematch_votes: set = set()
+        self.rematch_vote_expiry: Dict[str, float] = {}
         self.rematch_pending = False
+        self.rematch_lock = asyncio.Lock()
         self.players: Dict[str, _PlayerGame] = {}
         self.themes: Dict[str, dict] = {}
 

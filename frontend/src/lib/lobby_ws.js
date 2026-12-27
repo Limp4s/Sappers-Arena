@@ -40,7 +40,9 @@ export function connectLobbyWs(code, { onMessage, onOpen, onClose, onError } = {
       const data = JSON.parse(evt.data);
       if (!authenticated && data?.type === 'init') {
         authenticated = true;
+        onMessage?.(data);
         onOpen?.();
+        return;
       }
       onMessage?.(data);
     } catch {}
@@ -58,8 +60,9 @@ export function connectLobbyWs(code, { onMessage, onOpen, onClose, onError } = {
 
   const send = (data) => {
     try {
-      if (authenticated && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(data));
+      if (authenticated && ws.readyState === WebSocket.OPEN) { ws.send(JSON.stringify(data)); return true; }
     } catch {}
+    return false;
   };
 
   const close = () => {

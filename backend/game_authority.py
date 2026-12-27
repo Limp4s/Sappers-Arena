@@ -458,7 +458,12 @@ async def _persist_frozen_duel(db, code, game, winner, mode):
             "achievement_evidence": evidence, "opponent": other.lower(), "reward_eligible": bool(participated),
             "penalty_eligible": bool(not won and op.started and op.safe_revealed() > 0),
             "created_at": end, "finished_at": end, "expires_at": end + timedelta(days=7)}}, upsert=True)
-    await db.lobbies.update_one({"code": code}, {"$set": {**results, "status": "finished", "game_ids": ids,
+    # A late retry from an earlier round must never overwrite the new round.
+    updated = await db.lobbies.update_one({"code": code,
+        "$or": [{"round_id": game.round_id}, {"round_id": {"$exists": False}}]},
+        {"$set": {**results, "status": "finished", "game_ids": ids, "round_id": game.round_id,
         "expires_at": end + timedelta(days=7)}})
+    if not updated.matched_count:
+        raise RuntimeError("Lobby round changed before result persistence")
     game.game_ids = ids
     return ids

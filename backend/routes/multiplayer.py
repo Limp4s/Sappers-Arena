@@ -110,6 +110,7 @@ async def _create_lobby(payload: LobbyCreateRequest, nick: str):
             "no_flags": bool(payload.no_flags),
         },
         "seed": seed,
+        "round_id": secrets.token_urlsafe(24),
         "status": "waiting",
         "host_result": None,
         "guest_result": None,
@@ -333,6 +334,102 @@ async def cancel_lobby(code: str, nick: str = Depends(require_session)):
     return {"ok": True}
 
 
+REMATCH_VOTE_SECONDS = 15
+
+
+def _prune_rematch_votes(game):
+    tick = monotonic()
+    for voter, expiry in tuple(game.rematch_vote_expiry.items()):
+        if expiry <= tick:
+            game.rematch_vote_expiry.pop(voter, None)
+            game.rematch_votes.discard(voter)
+    return sorted(game.rematch_votes)
+
+
+def _rehydrate_game(code, lobby):
+    game = _LobbyGame(code, lobby)
+    if lobby.get("status") == "finished":
+        game.finished = True
+        game.game_ids = lobby.get("game_ids") or {}
+        game.result_announced = bool(game.game_ids)
+    ACTIVE_GAMES[code] = game
+    return game
+
+
+async def _handle_rematch(code, game, nick, cancel=False):
+    """Serialize votes and CAS exactly one new round. No client-supplied result fields."""
+    async with game.rematch_lock:
+        if ACTIVE_GAMES.get(code) is not game or not game.finished or not game.result_announced:
+            await WS_HUB.send(code, nick, {"type": "rematch_rejected", "round_id": game.round_id, "reason": "round_not_finished"})
+            return
+        _prune_rematch_votes(game)
+        if cancel:
+            game.rematch_votes.discard(nick)
+            game.rematch_vote_expiry.pop(nick, None)
+            await WS_HUB.broadcast(code, {"type": "rematch_cancelled", "round_id": game.round_id,
+                "who": nick, "votes": sorted(game.rematch_votes), "reason":"cancelled"})
+            return
+        lobby = await runtime.db.lobbies.find_one({"code": code}, {"_id": 0})
+        if not lobby or lobby.get("status") != "finished" or lobby.get("round_id", game.round_id) != game.round_id:
+            await WS_HUB.send(code, nick, {"type": "rematch_rejected", "round_id":game.round_id,"reason":"stale_round"})
+            return
+        if lobby.get("mode") == "battle_ranked" and await ranked_repeat_blocked(game.host, game.guest):
+            await WS_HUB.send(code, nick, {"type": "rematch_rejected", "round_id": game.round_id,
+                "reason": "ranked_cooldown", "retry_after": 120})
+            return
+        game.rematch_votes.add(nick)
+        game.rematch_vote_expiry.setdefault(nick, monotonic() + REMATCH_VOTE_SECONDS)
+        other = game.guest if nick == game.host else game.host
+        if other == "BOT":
+            game.rematch_votes.add(other)
+            game.rematch_vote_expiry[other] = game.rematch_vote_expiry[nick]
+        votes = _prune_rematch_votes(game)
+        await WS_HUB.broadcast(code, {"type": "rematch_wait", "round_id":game.round_id,
+            "who": nick, "votes": votes, "expires_in": max(0, int(game.rematch_vote_expiry.get(nick,monotonic()) - monotonic()) + 1)})
+        if game.host not in game.rematch_votes or game.guest not in game.rematch_votes:
+            return
+        # Both human sockets must still be attached when accepting the new round.
+        connected = WS_HUB._conns.get(code, {})
+        if any(p != "BOT" and p not in connected for p in (game.host, game.guest)):
+            return
+        new_round_id = secrets.token_urlsafe(24)
+        new_data = {"status": "playing", "started_at": datetime.now(timezone.utc).isoformat(),
+                    "seed": secrets.randbits(63), "round_id": new_round_id, "host_result": None,
+                    "guest_result": None, "game_ids": {}, "expires_at": datetime.now(timezone.utc) + timedelta(hours=2)}
+        query = {"code": code, "status": "finished", "game_ids": game.game_ids,
+                 "$or":[{"round_id":game.round_id},{"round_id":{"$exists":False}}]}
+        updated = await runtime.db.lobbies.update_one(query, {"$set": new_data})
+        if not updated.matched_count:
+            await WS_HUB.send(code, nick, {"type":"rematch_rejected","round_id":game.round_id,"reason":"stale_round"})
+            return
+        lobby.update(new_data)
+        new_game = _LobbyGame(code, lobby)
+        new_game.themes = dict(game.themes)
+        new_game.ensure_player(new_game.host)
+        new_game.ensure_player(new_game.guest)
+        ACTIVE_GAMES[code] = new_game
+        await WS_HUB.broadcast(code, {"type":"rematch_start","round_id":new_game.round_id,
+            "previous_round_id":game.round_id,"server_now":int(datetime.now(timezone.utc).timestamp()),
+            "started_at":int(new_game.started_at_epoch),"status":"playing",
+            "config":{**(lobby.get("config") or {}),"mines":new_game.mines},
+            "your_lives":new_game.lives,"opp_lives":new_game.lives,"your_safe":0,"opp_safe":0,
+            "your_cells":[],"opp_cells":[],"your_flags":0,"opp_flags":0})
+        await _start_bot_if_needed(code)
+
+
+async def _forfeit_if_still_disconnected(code, nick, game, delay):
+    if delay:
+        await asyncio.sleep(delay)
+    if ACTIVE_GAMES.get(code) is not game or game.finished or nick in WS_HUB._conns.get(code, {}):
+        return
+    winner = game.guest if nick == game.host else game.host
+    _freeze_duel(game, winner)
+    try:
+        await _finish_duel(code, game, winner)
+    except Exception:
+        logger.exception("Deferred disconnect resolution failed code=%s", code)
+
+
 @router.websocket("/ws/lobbies/{code}")
 async def ws_lobby(code: str, websocket: WebSocket):
     code = _norm_lobby_code(code)
@@ -371,11 +468,11 @@ async def ws_lobby(code: str, websocket: WebSocket):
         lobby = await _ensure_lobby_playing(code) or lobby
 
         game = ACTIVE_GAMES.get(code)
-        if not game and lobby.get("status") == "playing":
-            await runtime.db.lobbies.update_one({"code": code, "status": "playing"},
-                {"$set": {"expires_at": datetime.now(timezone.utc) + timedelta(hours=2)}})
-            game = _LobbyGame(code, lobby)
-            ACTIVE_GAMES[code] = game
+        if not game and lobby.get("status") in ("playing", "finished"):
+            game = _rehydrate_game(code, lobby)
+            if lobby.get("status") == "playing":
+                await runtime.db.lobbies.update_one({"code": code, "status": "playing"},
+                    {"$set": {"round_id":game.round_id,"expires_at": datetime.now(timezone.utc) + timedelta(hours=2)}})
         if game:
             game.ensure_player(nick)
             # If this lobby has BOT, ensure bot loop is running.
@@ -399,6 +496,8 @@ async def ws_lobby(code: str, websocket: WebSocket):
 
         await WS_HUB.send(code, nick, {
             "type": "init",
+            "round_id": game.round_id if game else lobby.get("round_id"),
+            "rematch_votes": _prune_rematch_votes(game) if game else [],
             "code": code,
             "mode": lobby.get("mode"),
             "status": lobby.get("status"),
@@ -422,7 +521,11 @@ async def ws_lobby(code: str, websocket: WebSocket):
         if lobby.get("status") == "finished" and lobby.get("game_ids"):
             winner = (lobby.get("host_result") or {}).get("player") if (lobby.get("host_result") or {}).get("won") else lobby.get("guest")
             results = {r["player"]: r for r in (lobby.get("host_result"), lobby.get("guest_result")) if r}
-            await WS_HUB.send(code, nick, {"type": "duel_over", "winner": winner, "game_ids": lobby["game_ids"], "results": results})
+            await WS_HUB.send(code, nick, {"type": "duel_over", "round_id": game.round_id if game else lobby.get("round_id"), "winner": winner, "game_ids": lobby["game_ids"], "results": results})
+            # A brief reconnect between mutual consent and CAS should resume the
+            # valid pending vote, without waiting for another UI click.
+            if game and game.host in game.rematch_votes and game.guest in game.rematch_votes:
+                await _handle_rematch(code, game, nick)
 
         recent = deque()
         while True:
@@ -453,22 +556,26 @@ async def ws_lobby(code: str, websocket: WebSocket):
             if nick not in (lobby.get("host"), lobby.get("guest")):
                 await websocket.close(code=4403)
                 return
-            if lobby.get("status") != "playing" and mtype not in ("ping", "rematch"):
+            if lobby.get("status") != "playing" and mtype not in ("ping", "rematch", "rematch_cancel", "theme"):
                 await WS_HUB.send(code, nick, {"type": "error", "error": "Lobby not playing"})
                 continue
 
             game = ACTIVE_GAMES.get(code)
             if not game:
-                game = _LobbyGame(code, lobby)
-                game.finished = lobby.get("status") == "finished"
-                game.game_ids = lobby.get("game_ids") or {}
-                ACTIVE_GAMES[code] = game
+                game = _rehydrate_game(code, lobby)
+                if lobby.get("status") == "playing":
+                    await runtime.db.lobbies.update_one({"code":code,"status":"playing"},{"$set":{"round_id":game.round_id}})
             game.ensure_player(nick)
+            msg_round = msg.get("round_id")
+            if msg_round is not None and msg_round != game.round_id:
+                if mtype in ("rematch","rematch_cancel"):
+                    await WS_HUB.send(code,nick,{"type":"rematch_rejected","reason":"stale_round","round_id":msg_round})
+                continue
 
             if game.finished and not game.game_ids and hasattr(game, "finish_winner"):
                 await _finish_duel(code, game, game.finish_winner)
                 continue
-            if game.finished and mtype not in ("ping", "rematch"):
+            if game.finished and mtype not in ("ping", "rematch", "rematch_cancel", "theme"):
                 continue
 
             if mtype == "theme":
@@ -535,6 +642,7 @@ async def ws_lobby(code: str, websocket: WebSocket):
 
                 await WS_HUB.broadcast(code, {
                     "type": "player_update",
+                    "round_id": game.round_id,
                     "player": nick,
                     "changes": res.get("changes") or [],
                     "lives": res.get("lives"),
@@ -557,6 +665,7 @@ async def ws_lobby(code: str, websocket: WebSocket):
                     continue
                 await WS_HUB.send(code, nick, {
                     "type": "player_update",
+                    "round_id": game.round_id,
                     "player": nick,
                     "changes": res.get("changes") or [],
                     "flags": res.get("flags"),
@@ -570,44 +679,9 @@ async def ws_lobby(code: str, websocket: WebSocket):
             elif mtype == "ping":
                 await WS_HUB.send(code, nick, {"type": "pong"})
 
-            elif mtype == "rematch":
-                if game and not game.finished:
-                    await WS_HUB.send(code, nick, {"type": "error", "error": "Game not finished"})
-                    continue
-                if not game or nick not in (game.host, game.guest):
-                    await WS_HUB.send(code, nick, {"type": "error", "error": "Forbidden"})
-                    continue
-                if lobby.get("mode") == "battle_ranked" and await ranked_repeat_blocked(game.host, game.guest):
-                    await WS_HUB.send(code, nick, {"type": "error", "error": "Ranked rematch available after 120 seconds."})
-                    continue
-                game.rematch_votes.add(nick)
-                await WS_HUB.broadcast(code, {"type": "rematch_wait", "who": nick})
-                if game.host in game.rematch_votes and game.guest in game.rematch_votes and not game.rematch_pending:
-                    game.rematch_pending = True
-                    lobby = await runtime.db.lobbies.find_one({"code": code}, {"_id": 0})
-                    if not lobby:
-                        await WS_HUB.broadcast(code, {"type": "error", "error": "Lobby not found"})
-                        continue
-                    lobby["status"] = "playing"
-                    lobby["started_at"] = datetime.now(timezone.utc).isoformat()
-                    lobby["seed"] = secrets.randbits(63)
-                    updated = await runtime.db.lobbies.update_one({"code": code, "status": "finished", "game_ids": game.game_ids},
-                        {"$set": {"status": "playing", "started_at": lobby["started_at"], "host_result": None, "guest_result": None, "game_ids": {}, "seed": lobby["seed"], "expires_at": datetime.now(timezone.utc) + timedelta(hours=2)}})
-                    if not updated.matched_count:
-                        game.rematch_pending = False
-                        continue
-
-                    new_game = _LobbyGame(code, lobby)
-                    ACTIVE_GAMES[code] = new_game
-                    new_game.ensure_player(new_game.host)
-                    new_game.ensure_player(new_game.guest)
-                    await WS_HUB.broadcast(code, {
-                        "type": "rematch_start",
-                        "server_now": int(datetime.now(timezone.utc).timestamp()),
-                        "started_at": int(new_game.started_at_epoch),
-                        "status": "playing",
-                        "config": {**(lobby.get("config") or {}), "mines": new_game.mines},
-                    })
+            elif mtype in ("rematch", "rematch_cancel"):
+                await _handle_rematch(code, game, nick, cancel=mtype == "rematch_cancel")
+                continue
 
             else:
                 await WS_HUB.send(code, nick, {"type": "error", "error": "Unknown message"})
@@ -642,27 +716,19 @@ async def ws_lobby(code: str, websocket: WebSocket):
                         game.players[loser].won = False
                     await _finish_duel(code, game, winner)
 
-    except WebSocketDisconnect:
-        # A replaced connection is not a forfeit.
+    except WebSocketDisconnect as exc:
+        # A replaced connection is not a forfeit. Leave the round intact briefly
+        # for transport reconnects, and never resolve an old round after rematch.
         if WS_HUB._conns.get(code, {}).get(nick) is not websocket:
             return
-        try:
-            lobby = await runtime.db.lobbies.find_one({"code": code}, {"_id": 0, "status": 1})
-            if not lobby or lobby.get("status") != "playing" or WS_HUB._conns.get(code, {}).get(nick) is not websocket:
-                return
-            game = ACTIVE_GAMES.get(code)
-            if game and not game.finished and nick in (game.host, game.guest):
-                winner = game.guest if nick == game.host else game.host
-                game.finished = True
-                if winner in game.players:
-                    game.players[winner].done = True
-                    game.players[winner].won = True
-                if nick in game.players:
-                    game.players[nick].done = True
-                    game.players[nick].won = False
-                await _finish_duel(code, game, winner)
-        except Exception:
-            pass
+        WS_HUB.disconnect(code, nick, websocket)
+        game = ACTIVE_GAMES.get(code)
+        if game and not game.finished and nick in (game.host,game.guest):
+            if exc.code in (1003,1009,4401,4429):
+                await _forfeit_if_still_disconnected(code,nick,game,0)
+            else:
+                asyncio.create_task(_forfeit_if_still_disconnected(code,nick,game,3))
+
     except Exception:
         logger.exception("ws_lobby crashed code=%s nick=%s", code, nick)
         try:

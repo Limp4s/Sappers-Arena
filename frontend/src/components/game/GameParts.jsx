@@ -187,7 +187,7 @@ export const GameOverModal = ({
   difficulty, playerName, onSubmit, onClose, onNewGame, onExit, submitted,
   coinsAwarded = 0, ratingDelta = 0, noSubmit = false, mode, flags = 0,
   lobbyResult = null, opponent = null,
-  rematchWaiting = false, rematchVoted = false, oppRematchVoted = false, rematchSecondsLeft = 0,
+  rematchWaiting = false, rematchVoted = false, oppRematchVoted = false, rematchSecondsLeft = 0, rematchNotice = null, onCancelRematch,
   levelId = null, practice = false,
 }) => {
   const [submitting, setSubmitting] = React.useState(false);
@@ -303,6 +303,11 @@ export const GameOverModal = ({
           </div>
         )}
 
+        {isOnlineDuel && rematchNotice && <p className="text-xs neon-coral mb-3 text-center" role="status" data-testid="rematch-notice">{rematchNotice}</p>}
+        {allowOnlineRematch && rematchVoted && <div className="flex items-center justify-between gap-2 mb-3 text-xs text-slate-400" role="status">
+          <span>{t('game.rematchWaiting')}</span>
+          <button type="button" className="pill" onClick={onCancelRematch} data-testid="rematch-cancel-btn">{t('common.cancel')}</button>
+        </div>}
         <div className="flex flex-wrap gap-2">
           {canContinueCampaign ? (
             <>
@@ -315,7 +320,7 @@ export const GameOverModal = ({
                 <button className="neon-btn neon-btn-coral flex-1 min-w-[120px]" onClick={onExit} data-testid="modal-exit-btn">{t('common.exit')}</button>
               )}
               {allowOnlineRematch && (
-                <button className={`neon-btn flex-1 min-w-[120px] ${rematchVoted ? 'opacity-70 pointer-events-none' : ''}`} onClick={onNewGame} data-testid="new-game-btn">
+                <button className={`neon-btn flex-1 min-w-[120px] ${rematchVoted ? 'opacity-70 pointer-events-none' : ''}`} onClick={onNewGame} disabled={rematchVoted} data-testid="new-game-btn">
                   {t('game.playAgain')}{rematchVoted ? ` (${Math.max(0, Number(rematchSecondsLeft) || 0)}s)` : ''}{!rematchVoted && rematchWaiting && oppRematchVoted ? ' (!)' : ''}
                 </button>
               )}
