@@ -1,5 +1,7 @@
 """Disposable local backend for manual frontend testing. Data exists only in RAM."""
 import argparse
+import asyncio
+import secrets
 import os
 import sys
 from pathlib import Path
@@ -13,6 +15,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--frontend-port", type=int, default=3000)
+    parser.add_argument("--admin-preview", action="store_true", help="Create a disposable test-only admin account and print its password once.")
     args = parser.parse_args()
     for port in (args.port, args.frontend_port):
         if not 1024 <= port <= 65535:
@@ -23,9 +26,15 @@ def main():
     os.environ["COOKIE_SECURE"] = "false"
     os.environ["CORS_ORIGINS"] = f"http://127.0.0.1:{args.frontend_port},http://localhost:{args.frontend_port}"
     os.environ.pop("SAPPERS_ENV_FILE", None)
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     with patch("motor.motor_asyncio.AsyncIOMotorClient", return_value=AsyncMongoMockClient()):
-        import server
+        from backend import server
+    if args.admin_preview:
+        from backend.admin_cli import bootstrap_root
+        from backend.core import runtime
+        password = secrets.token_urlsafe(18)
+        asyncio.run(bootstrap_root(runtime.db, password))
+        print(f"Disposable admin preview: username=limp4 password={password}", flush=True)
     print("Sappers Arena disposable backend: no production connections, all records are discarded at exit.", flush=True)
     uvicorn.run(server.app, host="127.0.0.1", port=args.port, access_log=False)
 

@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import axios from 'axios';
 import { Coins, Check, ShoppingBag } from 'lucide-react';
 import { MINE_ICONS, CELL_THEMES, FX_EFFECTS, FLAG_SKINS, loadEquipped, saveEquipped, getItemCategory, normalizeEquipped } from '../../lib/shop';
-import { purchaseItem, isOfflineMode } from '../../lib/player';
+import { purchaseItem, isOfflineMode, emitNewUnlocked } from '../../lib/player';
 import { SkinPreview } from '../ui/SkinVisuals';
 import { t, useLang } from '../../lib/i18n';
 
@@ -68,6 +68,7 @@ export default function ShopView({ player, onPlayerUpdate }) {
     setMsg(null);
     try {
       const res = await purchaseItem(itemId);
+      emitNewUnlocked(res?.new_unlocked);
       onPlayerUpdate(res.player);
       // Auto-equip the new item
       const cat = getItemCategory(itemId);

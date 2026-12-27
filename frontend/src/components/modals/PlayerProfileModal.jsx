@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import axios from 'axios';
 import { X, Trophy, User, Clock, Crown, Users, Plus, Check, ChevronDown, UserPlus } from 'lucide-react';
-import { fetchPlayer, isOwnerNick, getStoredNickname, sendFriendRequest, removeFriend } from '../../lib/player';
+import { fetchPlayer, isOwnerNick, getStoredNickname, sendFriendRequest, removeFriend, fetchAchievementDefs, fetchPlayerAchievements } from '../../lib/player';
 import { t, useLang } from '../../lib/i18n';
+import AchievementCatalog, { AchievementCount, achievementDataReady } from '../ui/AchievementCatalog';
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || 'https://Sappers-Arena-backend.onrender.com';
 const API = `${BACKEND_URL}/api`;
@@ -10,8 +11,8 @@ const API = `${BACKEND_URL}/api`;
 export default function PlayerProfileModal({ nickname, playerNum, onClose }) {
   const [player, setPlayer] = useState(null);
   const [stats, setStats] = useState(null);
-  const [achDefs, setAchDefs] = useState(null);
-  const [ach, setAch] = useState(null);
+  const [achievementState, setAchievementState] = useState({ status: 'loading', defs: null, state: null, owner: null });
+  const [achievementRetry, setAchievementRetry] = useState(0);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState(null);
   const [isFriend, setIsFriend] = useState(false);
@@ -56,8 +57,6 @@ export default function PlayerProfileModal({ nickname, playerNum, onClose }) {
       setIsFriend(false);
       setPlayer(null);
       setStats(null);
-      setAchDefs(null);
-      setAch(null);
       setBestTimes([]);
       try {
         let p;
@@ -93,22 +92,6 @@ export default function PlayerProfileModal({ nickname, playerNum, onClose }) {
           setStats(null);
         }
 
-        try {
-          const nm = String(p?.nickname || nickname || '').trim();
-          if (nm) {
-            const [defsRes, achRes] = await Promise.all([
-              axios.get(`${API}/achievements/defs`),
-              axios.get(`${API}/achievements/${encodeURIComponent(nm)}`),
-            ]);
-            if (!alive) return;
-            setAchDefs(defsRes?.data || { achievements: [] });
-            setAch(achRes?.data || { unlocked: {}, unlocked_count: 0 });
-          }
-        } catch {
-          if (!alive) return;
-          setAchDefs({ achievements: [] });
-          setAch({ unlocked: {}, unlocked_count: 0, offline: true });
-        }
       } catch (e2) {
         if (!alive) return;
         setErr(e2?.response?.data?.detail || 'Failed');
@@ -121,11 +104,28 @@ export default function PlayerProfileModal({ nickname, playerNum, onClose }) {
     return () => { alive = false; };
   }, [nickname, playerNum]);
 
+  const achOwner = String(player?.nickname || '').trim();
+  useEffect(() => {
+    if (!achOwner) return;
+    let alive = true;
+    setAchievementState({ status: 'loading', defs: null, state: null, owner: achOwner });
+    Promise.all([fetchAchievementDefs(), fetchPlayerAchievements(achOwner)])
+      .then(([defs, state]) => {
+        if (!alive) return;
+        setAchievementState(achievementDataReady(defs, state)
+          ? { status: 'ready', defs, state, owner: achOwner }
+          : { status: 'error', defs: null, state: null, owner: achOwner });
+      })
+      .catch(() => {
+        if (alive) setAchievementState({ status: 'error', defs: null, state: null, owner: achOwner });
+      });
+    return () => { alive = false; };
+  }, [achOwner, achievementRetry]);
+
   const ratingText = String(player?.rating ?? '—');
   const leagueText = String(player?.league || '').toUpperCase();
   const owner = isOwnerNick?.(player?.nickname);
-  const achUnlocked = (ach?.unlocked && typeof ach.unlocked === 'object') ? ach.unlocked : {};
-  const achList = Array.isArray(achDefs?.achievements) ? achDefs.achievements : [];
+  const achStatus = achievementState.owner === achOwner ? achievementState.status : 'loading';
 
   const canAddFriend = myNick && player?.nickname && myNick.toLowerCase() !== player.nickname.toLowerCase();
 
@@ -279,32 +279,12 @@ export default function PlayerProfileModal({ nickname, playerNum, onClose }) {
                 <Trophy size={14} className="neon-gold" />
                 <h3 className="font-display text-xs font-bold tracking-[0.25em] uppercase">{t('achievements.title')}</h3>
                 <div className="ml-auto text-[11px] font-mono text-slate-400">
-                  {(ach?.unlocked_count ?? Object.keys(achUnlocked || {}).length) || 0}/{achList.length || 0}
+                  <AchievementCount status={achStatus} defs={achievementState.defs} state={achievementState.state} />
                 </div>
               </div>
 
-              {!achDefs || !ach ? (
-                <div className="text-slate-500 text-xs text-center py-6">{t('profile.loading')}</div>
-              ) : (
-                <div className="grid grid-cols-2 md:grid-cols-3 gap-2">
-                  {achList.map((a) => {
-                    const id = a?.id;
-                    const isUnlocked = !!(id && achUnlocked?.[id]);
-                    return (
-                      <div key={id} className={`group glass-panel rounded-lg p-3 flex gap-2 items-start transition-transform duration-150 hover:scale-[1.03] ${isUnlocked ? '' : 'opacity-60'}`}>
-                        <div className={`w-9 h-9 rounded-lg border flex items-center justify-center ${isUnlocked ? 'border-[#FFD700]/50 bg-[#FFD700]/10' : 'border-white/10 bg-black/20'}`}>
-                          <Trophy size={14} className={isUnlocked ? 'neon-gold' : 'text-slate-500'} />
-                        </div>
-                        <div className="min-w-0">
-                          <div className="text-[10px] font-display tracking-[0.2em] uppercase text-slate-200 truncate">{t(`achievements.items.${id}.title`)}</div>
-                          <div className="text-[10px] font-mono text-slate-300 leading-snug mt-1 line-clamp-2">{t(`achievements.items.${id}.cond`)}</div>
-                          <div className="text-[10px] font-mono text-slate-400 leading-snug mt-1 hidden group-hover:block">{t(`achievements.items.${id}.desc`)}</div>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
+              <AchievementCatalog compact status={achStatus} defs={achievementState.defs} state={achievementState.state}
+                onRetry={() => setAchievementRetry(v => v + 1)} />
             </div>
             </>
           )}

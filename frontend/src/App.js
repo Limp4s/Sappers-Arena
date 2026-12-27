@@ -246,20 +246,21 @@ function Home() {
   }
 
   return (
-    <div className="arena-shell">
+    <div className="min-h-screen w-full" style={{ minHeight: '100dvh' }}>
       <AchievementBanner
         items={newUnlocked}
         onDone={() => setNewUnlocked([])}
         textForId={(id) => t(`achievements.items.${id}.title`)}
       />
       {isOfflineMode() && (
-        <div className="arena-offline-banner">
+        <div className="fixed top-0 left-0 right-0 bg-yellow-600 text-white text-center py-1 text-sm z-[100] flex items-center justify-center gap-2">
           <WifiOff size={14} />
           <span>{t('profile.offline')}</span>
         </div>
       )}
+      <div style={{ height: 25, WebkitAppRegion: 'drag', position: 'sticky', top: 0, zIndex: 50 }} />
       <TabsNav current={tab} onChange={setTab} player={player} />
-      <main className="arena-main" id="arena-main">
+      <main id="arena-main">
       {tab === 'campaign' && (
         <CampaignView onStartLevel={startCampaignLevel} isAdmin={player.isAdmin}
           infiniteLives={infiniteLives} onToggleInfiniteLives={() => setInfiniteLives((v) => !v)} />

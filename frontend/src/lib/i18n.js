@@ -3041,6 +3041,30 @@ for (const [lang, text] of Object.entries({
   zh: '练习：成绩和奖励不会上传到服务器',
 })) _setPath(DICTS[lang], 'game.practiceNoSubmit', text);
 
+// Achievement conditions mirror server evidence: completed board, distinct levels and cells.
+const VERIFIED_ACHIEVEMENT_TEXT = {
+  en: ['Progress unavailable', 'Clear a board without losing lives', 'Clear a board in under {n} seconds', 'Clear a board with flags on every mine and no wrong flags', 'Clear a board without ever placing a flag', 'Clear a board with 1 life left', 'Mark {n} distinct cells across games', 'Complete {n} different campaign levels', 'Claim a daily reward in 5 consecutive 12-hour windows'],
+  ru: ['Прогресс недоступен', 'Очистить поле без потери жизней', 'Очистить поле менее чем за {n} сек.', 'Очистить поле, отметив все мины и не поставив лишних флагов', 'Очистить поле, ни разу не поставив флаг', 'Очистить поле с 1 оставшейся жизнью', 'Отметить {n} разных клеток за все игры', 'Пройти {n} разных уровней кампании', 'Получить ежедневную награду в 5 последовательных 12-часовых периодах'],
+  uk: ['Прогрес недоступний', 'Очистити поле без втрати життів', 'Очистити поле менше ніж за {n} сек.', 'Очистити поле, позначивши всі міни без зайвих прапорців', 'Очистити поле, жодного разу не поставивши прапорець', 'Очистити поле з 1 життям', 'Позначити {n} різних клітинок за всі ігри', 'Пройти {n} різних рівнів кампанії', 'Отримати щоденну нагороду у 5 послідовних 12-годинних періодах'],
+  cs: ['Pokrok není dostupný', 'Vyčisti pole bez ztráty života', 'Vyčisti pole za méně než {n} sekund', 'Vyčisti pole s vlajkami na všech minách a bez chybných vlajek', 'Vyčisti pole bez jediného umístění vlajky', 'Vyčisti pole s 1 zbývajícím životem', 'Označ {n} různých políček v průběhu her', 'Dokonči {n} různých úrovní kampaně', 'Vyzvedni denní odměnu v 5 po sobě jdoucích 12hodinových obdobích'],
+  es: ['Progreso no disponible', 'Despeja el tablero sin perder vidas', 'Despeja el tablero en menos de {n} segundos', 'Despeja el tablero con todas las minas marcadas y sin banderas incorrectas', 'Despeja el tablero sin colocar ninguna bandera', 'Despeja el tablero con 1 vida restante', 'Marca {n} casillas distintas a lo largo de las partidas', 'Completa {n} niveles diferentes de campaña', 'Reclama una recompensa diaria en 5 periodos consecutivos de 12 horas'],
+  fr: ['Progression indisponible', 'Terminer une grille sans perdre de vie', 'Terminer une grille en moins de {n} secondes', 'Terminer une grille en marquant toutes les mines sans erreur', 'Terminer une grille sans jamais poser de drapeau', 'Terminer une grille avec 1 vie restante', 'Marquer {n} cases distinctes au fil des parties', 'Terminer {n} niveaux de campagne différents', 'Réclamer une récompense quotidienne dans 5 périodes consécutives de 12 heures'],
+  de: ['Fortschritt nicht verfügbar', 'Räume ein Spielfeld ohne Lebensverlust', 'Räume ein Spielfeld in unter {n} Sekunden', 'Räume ein Spielfeld mit allen Minen markiert und ohne falsche Flaggen', 'Räume ein Spielfeld, ohne je eine Flagge zu setzen', 'Räume ein Spielfeld mit 1 verbleibenden Leben', 'Markiere {n} unterschiedliche Felder über alle Spiele hinweg', 'Schließe {n} verschiedene Kampagnenlevel ab', 'Hole in 5 aufeinanderfolgenden 12-Stunden-Zeiträumen eine Tagesbelohnung ab'],
+  zh: ['进度不可用', '不损失生命清除棋盘', '在 {n} 秒内清除棋盘', '正确标记所有地雷并清除棋盘', '从不放置旗帜并清除棋盘', '剩余 1 条生命时清除棋盘', '在游戏中标记 {n} 个不同格子', '完成 {n} 个不同的战役关卡', '在连续 5 个 12 小时时段领取每日奖励'],
+};
+for (const [lang, text] of Object.entries(VERIFIED_ACHIEVEMENT_TEXT)) {
+  _setPath(DICTS[lang], 'achievements.progressUnavailable', text[0]);
+  const condition = (id, value) => _setPath(DICTS[lang], 'achievements.items.' + id + '.cond', value);
+  condition('flawless_win', text[1]);
+  for (const n of [10, 20, 30, 60]) condition('speed_win_' + n, text[2].replace('{n}', n));
+  condition('precise_all_mines', text[3]);
+  condition('no_flags_win', text[4]);
+  condition('comeback_1hp', text[5]);
+  for (const n of [1,100,1000]) condition('flags_' + n, text[6].replace('{n}', n));
+  for (const [id,n] of [['campaign_1',1],['campaign_10',10],['campaign_half',100],['campaign_complete',200]]) condition(id,text[7].replace('{n}',n));
+  condition('daily_streak_5', text[8]);
+}
+
 const KEY = 'mg_lang';
 
 const _detectSystemLang = () => {

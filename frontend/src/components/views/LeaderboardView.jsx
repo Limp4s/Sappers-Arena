@@ -98,14 +98,14 @@ export default function LeaderboardView() {
   const board = ranked ? rankedBoard : standardBoard;
   const scopeLabel = t(SCOPES.find(s => s.key === scope).label);
   return <section className="arena-lb max-w-[1600px] mx-auto w-full px-4 md:px-6 pb-10" data-testid="leaderboard-view">
-    <header className="arena-lb-header">
+    <header className="arena-lb-header glass-panel rounded-xl p-6">
       <h2><Trophy size={26} className="neon-gold"/>{t('leaderboard.title')}</h2>
       <div className="arena-lb-scopes">
         {SCOPES.map(s => <button type="button" key={s.key} className={scope === s.key ? 'active' : ''} onClick={() => setScope(s.key)} aria-pressed={scope === s.key} data-testid={`scope-${s.key}`}>{t(s.label)}</button>)}
       </div>
     </header>
     <div className={'arena-lb-grid' + (ranked ? ' arena-lb-grid-single' : '')}>
-      <section className="arena-lb-panel">
+      <section className="arena-lb-panel glass-panel">
         <div className="arena-lb-panel-title"><h3>{ranked ? t('leaderboard.topRanked') : t('leaderboard.top')} · {scopeLabel}</h3><Refresh board={board}/></div>
         <BoardState board={board} emptyText={t('leaderboard.noRecords')}/>
         <div className="arena-lb-scroll" data-testid="leaderboard-list" aria-busy={board.loading}>
@@ -134,7 +134,7 @@ export default function LeaderboardView() {
           </table>
         </div>
       </section>
-      {!ranked && <aside className="arena-lb-panel" data-testid="ranked-players-card">
+      {!ranked && <aside className="arena-lb-panel glass-panel" data-testid="ranked-players-card">
         <div className="arena-lb-panel-title"><h3><Shield size={17} className="neon-gold"/>{t('leaderboard.topRanked')}</h3></div>
         <BoardState board={rankedBoard} emptyText={t('leaderboard.noRankedRunsYet')}/>
         <div className="arena-lb-ranked" data-testid="ranked-players-list" aria-busy={rankedBoard.loading}>

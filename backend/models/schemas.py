@@ -1,7 +1,8 @@
-from pydantic import BaseModel, Field, ConfigDict
-from typing import List, Optional
+"""Request and response models shared by Sappers Arena routes."""
 import uuid
 from datetime import datetime, timezone
+from pydantic import BaseModel, ConfigDict, Field
+from typing import Optional
 
 
 class ScoreCreate(BaseModel):
@@ -66,7 +67,7 @@ class GameClickRequest(BaseModel):
 
 class RegisterRequest(BaseModel):
     nickname: str = Field(..., min_length=3, max_length=20)
-    password: str = Field(..., min_length=4, max_length=100)
+    password: str = Field(..., min_length=8, max_length=100)
 
 
 class LoginRequest(BaseModel):
@@ -76,7 +77,7 @@ class LoginRequest(BaseModel):
 
 class ChangePasswordRequest(BaseModel):
     old_password: str = Field(..., min_length=1, max_length=100)
-    new_password: str = Field(..., min_length=4, max_length=100)
+    new_password: str = Field(..., min_length=8, max_length=100)
 
 
 class PurchaseRequest(BaseModel):
@@ -86,8 +87,8 @@ class PurchaseRequest(BaseModel):
 class LobbyCreateRequest(BaseModel):
     mode: str = Field(..., min_length=1, max_length=32)   # lobby_friend | battle_simple | battle_ranked
     public: bool = True
-    rows: int = Field(..., ge=5, le=30)
-    cols: int = Field(..., ge=5, le=30)
+    rows: int = Field(..., ge=5, le=20)
+    cols: int = Field(..., ge=5, le=20)
     mines: int = Field(..., ge=1, le=500)
     lives: int = Field(default=3, ge=1, le=10)
     narc: bool = False
@@ -106,3 +107,19 @@ class CampaignLevelResultRequest(BaseModel):
     lives_remaining: int = Field(default=0, ge=0, le=10)
     lives_total: int = Field(default=1, ge=1, le=10)
     flags: int = Field(default=0, ge=0, le=1_000_000_000)
+
+
+class AdminPromoteRequest(BaseModel):
+    nickname: str = Field(..., min_length=3, max_length=20)
+
+
+class AdminHideRankedRequest(BaseModel):
+    nickname: str = Field(..., min_length=3, max_length=20)
+
+
+class AdminResetAchievementsRequest(BaseModel):
+    nickname: str = Field(..., min_length=3, max_length=20)
+
+
+class AdminResetPasswordRequest(BaseModel):
+    nickname: str = Field(..., min_length=3, max_length=20)

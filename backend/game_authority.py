@@ -11,6 +11,10 @@ from typing import Literal, Optional
 
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
+try:
+    from .services.achievements import game_evidence
+except ImportError:
+    from services.achievements import game_evidence
 
 RNG = SystemRandom()
 DIFFICULTIES = {"easy": (9, 9, 10), "medium": (14, 14, 32), "hard": (16, 20, 70)}
@@ -169,7 +173,7 @@ async def create_game(db, nick, player, payload):
             "mode": payload.mode, "difficulty": difficulty, "level_id": level,
             "rows": rows, "cols": cols, "mine_count": count, "lives": lives, "lives_total": lives,
             "no_flags": payload.no_flags and payload.mode == "custom",
-            "mine_positions": [], "revealed": [], "flags": [], "started": False, "done": False, "won": False,
+            "mine_positions": [], "revealed": [], "flags": [], "flag_history": [], "started": False, "done": False, "won": False,
             "created_at": now(), "expires_at": now() + timedelta(days=7), "version": 0}
     await db.active_games.insert_one(game)
     return public_snapshot(game)
@@ -190,6 +194,9 @@ def apply_action(game, r, c, action):
             flags.remove(p)
         elif len(flags) < game["mine_count"]:
             flags.add(p)
+            history = points(game, "flag_history") if "flag_history" in game else set(flags)
+            history.add(p)
+            game["flag_history"] = serial(history)
         game["flags"] = serial(flags)
         return
     if p in flags:
@@ -277,6 +284,9 @@ async def settle_game(db, nick, game_id, *, score_model, entry_model, get_player
     """Atomic per-player receipt and reward. Leaderboard upsert can safely retry."""
     game = await verified_game(db, nick, game_id)
     payload = score_model(**score_payload(game))
+    evidence = game_evidence(game)
+    board_cleared = evidence.get("board_cleared") is True
+    flags_placed = int(evidence.get("flags_placed", payload.flags))
     entry = entry_model(**payload.model_dump())
     entry.id = game_id
     coins = compute_coins(payload.mode, payload.level_id, payload.lives_remaining, payload.lives_total,
@@ -306,7 +316,7 @@ async def settle_game(db, nick, game_id, *, score_model, entry_model, get_player
         st["games_played"] = int(st.get("games_played") or 0) + 1
         st["games_won"] = int(st.get("games_won") or 0) + int(won)
         st["win_streak"] = int(st.get("win_streak") or 0) + 1 if won else 0
-        st["flags_total"] = int(st.get("flags_total") or 0) + flags
+        st["flags_total"] = int(st.get("flags_total") or 0) + flags_placed
         if mode in ("battle_simple", "battle_ranked", "lobby"):
             st["duels_played"] = int(st.get("duels_played") or 0) + 1
             st["duels_won"] = int(st.get("duels_won") or 0) + int(won)
@@ -325,7 +335,7 @@ async def settle_game(db, nick, game_id, *, score_model, entry_model, get_player
         next_rating = max(0, int(player.get("rating", 500) if player.get("rating") is not None else 500) + rating)
         after = {**player, "coins": next_coins, "rating": next_rating, "campaign_progress": progress,
                  "achievements_stats": st, "achievements_unlocked": unlocked}
-        new = list(ach_should_unlock(after, payload=payload, coins_balance_after=next_coins) or [])
+        new = list(ach_should_unlock(after, payload=payload, coins_balance_after=next_coins, evidence=evidence) or [])
         patch = {"coins": next_coins, "rating": next_rating, "achievements_stats": st}
         if mode == "campaign":
             patch["campaign_progress"] = progress
@@ -335,9 +345,10 @@ async def settle_game(db, nick, game_id, *, score_model, entry_model, get_player
                    "new_unlocked": new, "proof_expires_at": game["expires_at"]}
         patch[key] = receipt
         daily = {"gamesPlayed": 1, "gamesWon": int(won), "gamesLost": int(not won),
-                 "flagsPlaced": flags, "timePlayedSeconds": ts, "winsUnder60": int(won and 0 < ts < 60),
-                 "winsUnder30": int(won and 0 < ts < 30), "winsNoFlags": int(won and flags == 0),
-                 "winsFlawless": int(won and lr >= lt), "winsWith1Life": int(won and lr == 1),
+                 "flagsPlaced": flags_placed, "timePlayedSeconds": ts, "winsUnder60": int(won and board_cleared and 0 < ts < 60),
+                 "winsUnder30": int(won and board_cleared and 0 < ts < 30),
+                 "winsNoFlags": int(won and board_cleared and evidence.get("flags_placed") == 0),
+                 "winsFlawless": int(won and board_cleared and lr >= lt), "winsWith1Life": int(won and board_cleared and lr == 1),
                  "campaignWins": int(won and mode == "campaign"), "safeRevealed": payload.safe_revealed or 0}
         # Serialize rewards, purchases, daily resets and other achievement updates.
         query = {"nickname_lower": nick.lower(), key: {"$exists": False}}
@@ -413,8 +424,13 @@ async def _persist_frozen_duel(db, code, game, winner, mode):
         metrics = {"won": won, "lives_remaining": p.lives, "lives_total": p.lives_total, "time_seconds": ts,
                    "safe_revealed": safe, "opp_safe_revealed": op.safe_revealed(), "correct_flags": len(p.flags & p.mines),
                    "opp_correct_flags": len(op.flags & op.mines), "mines_total": p.mines_count, "opp_time_seconds": ts}
+        evidence = {"board_cleared": bool(won and safe == p.total_safe()), "mine_count": p.mines_count,
+                    "correct_flags": len(p.flags & p.mines)}
+        if hasattr(p, "flag_history"):
+            evidence["flags_placed"] = len(p.flag_history)
         await db.active_games.update_one({"game_id": gid}, {"$setOnInsert": {"game_id": gid, "owner": nick.lower(),
             "nickname": nick, "done": True, "verified_score": score, "ranked_metrics": metrics, "mode": mode,
+            "achievement_evidence": evidence,
             "created_at": end, "finished_at": end, "expires_at": end + timedelta(days=7)}}, upsert=True)
     await db.lobbies.update_one({"code": code}, {"$set": {**results, "status": "finished", "game_ids": ids}})
     game.game_ids = ids

@@ -1,0 +1,1 @@
+"""Sappers Arena backend package."""

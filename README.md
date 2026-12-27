@@ -4,9 +4,12 @@
 
 ## Структура
 
-- `backend/` — FastAPI, MongoDB, HTTP и WebSocket API.
-- `backend/core/` — авторизация, безопасные сессии, подключения к БД и индексы.
-- `backend/services/` — каталог предметов и общие правила прогресса.
+- `backend/server.py` — небольшой ASGI entrypoint: приложение, middleware, регистрация роутов и lifecycle.
+- `backend/core/` — авторизация, сессии, подключение к БД, индексы, общие зависимости и конфигурация.
+- `backend/models/` — общие Pydantic-модели запросов и ответов.
+- `backend/routes/` — отдельные HTTP/WS-модули: accounts, social, progression, scores, games, admin, multiplayer и system.
+- `backend/services/` — каталоги, экономика, правила прогресса, достижения и обработка подтверждённых наград.
+- `backend/multiplayer/` — состояние досок, WebSocket-hub, лобби и координация онлайн-матчей.
 - `backend/admin_cli.py` — безопасное создание или смена пароля главного администратора оператором, без HTTP-аварийного маршрута.
 - `backend/game_authority.py` — проверка игровых действий и результатов на сервере.
 - `backend/tests_offline/` — тесты с изолированной базой; не обращаются к production.
@@ -53,7 +56,12 @@ npm run build
 
 ```powershell
 .\.venv\Scripts\python.exe backend/tests_offline/mock_server.py --port 8000 --frontend-port 3000
+# Только для локального тестирования админ-панели:
+.\.venv\Scripts\python.exe backend/tests_offline/mock_server.py --port 8000 --frontend-port 3000 --admin-preview
 ```
+
+Флаг `--admin-preview` создаёт временного администратора только в мок-БД и выводит его случайный пароль один раз в локальную консоль. Обычная база не используется; данные исчезают при остановке.
+
 
 Его данные существуют только в памяти и удаляются при остановке.
 

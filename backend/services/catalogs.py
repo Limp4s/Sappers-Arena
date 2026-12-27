@@ -101,6 +101,7 @@ ACHIEVEMENTS = [
     {"id": "flags_1", "title": "First Flag", "desc": "Первый флажок. Начинается паранойя."},
     {"id": "flags_100", "title": "Flag Master", "desc": "Ты ставишь метки как профессионал."},
     {"id": "flags_1000", "title": "Flag Legend", "desc": "Флагов больше, чем сомнений. Почти."},
+    {"id": "precise_all_mines", "title": "Precise", "desc": "Win with flags on all mines."},
     {"id": "no_flags_win", "title": "No Flags", "desc": "На чистой интуиции. Или на безумии."},
 
     {"id": "campaign_1", "title": "Campaign Start", "desc": "Глава 1: 'А что тут сложного?'"},
@@ -114,6 +115,7 @@ ACHIEVEMENTS = [
     {"id": "ranked_10", "title": "Ranked Ready", "desc": "Рейтинг — это боль, но ты привык."},
     {"id": "duel_wins_10", "title": "Rival", "desc": "Тебя уже запомнили. И боятся."},
     {"id": "duel_wins_50", "title": "Nemesis", "desc": "Если ты в лобби — кто-то уже нервничает."},
+    {"id": "comeback_1hp", "title": "Comeback", "desc": "Win with one life left."},
     {"id": "duel_streak_5", "title": "Unstoppable", "desc": "Остановить тебя некому. Пока что."},
 
     {"id": "rating_600", "title": "Rising", "desc": "Пошёл рост. Дальше — выше."},
