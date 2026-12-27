@@ -14,6 +14,7 @@ from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
 from backend.core.auth import utc_datetime
+from backend.services.email_template import render_verification_email
 
 BREVO_URL = "https://api.brevo.com/v3/smtp/email"
 CODE_LIFETIME = timedelta(minutes=10)
@@ -78,14 +79,9 @@ def _code_digest(config, challenge_id, purpose, code):
 
 async def send_code(config, recipient, code, purpose):
     """Call only the official HTTPS transactional API. Never log response body or secrets."""
-    title = {"register": "Confirm your registration", "bind": "Confirm your email",
-             "reset": "Reset your password", "change_password": "Confirm your password change"}[purpose]
-    body = (f"Sappers Arena: {title}. " + "\n\n" +
-            f"Your confirmation code: {code}" + "\n\n" +
-            "The code expires in 10 minutes. Do not share it. "
-            "If you did not request this, ignore this message.")
+    subject, body = render_verification_email(code, purpose)
     payload = {"sender": {"email": config.sender, "name": config.sender_name},
-               "to": [{"email": recipient}], "subject": f"Sappers Arena — {title}", "textContent": body}
+               "to": [{"email": recipient}], "subject": subject, "htmlContent": body}
     try:
         response = await asyncio.to_thread(requests.post, BREVO_URL,
             headers={"api-key": config.api_key, "accept": "application/json"},

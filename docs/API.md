@@ -60,3 +60,7 @@ The server checks credential version, immutable account ID, initiating session, 
 Public duel matchmaking stays owned by the signed-in application while the player switches menu tabs. Waiting lobbies remain cancelable; if a match already started, the game opens rather than silently abandoning the opponent. Public lobby codes are internal routing identifiers, not displayed in public duel UI.
 
 The catalog contains 60 entries; the last 10 are secret. Public definitions contain no secret conditions or progress. The authenticated achievement state reveals an owner's earned secret details only. Calendar visit achievements use server UTC time, and board-based feats are awarded only from authoritative game evidence.
+
+## Transactional message design
+
+Verification, binding, reset and password-change emails use the branded server-rendered HTML body in `backend/services/email_template.py`. The six digits remain selectable text when email clients strip animation or block images. CSS movement is progressive enhancement; a fixed decorative GIF is hosted in `frontend/public/email/`. The URL contains no code or recipient information. No change to code expiry, delivery provider or rate limits.
